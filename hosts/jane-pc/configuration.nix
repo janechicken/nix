@@ -52,11 +52,8 @@
   # Use the systemd-boot EFI boot loader.
   boot = {
     initrd = {
+      # FIDO2 unlock opts for cryptroot come from modules/fido.nix.
       kernelModules = [ "i915" ];
-      luks.devices."cryptroot".crypttabExtraOpts = [
-        "fido2-device=auto"
-        "token-timeout=2s"
-      ];
     };
     kernelPackages = pkgs.linuxPackages_latest;
   };

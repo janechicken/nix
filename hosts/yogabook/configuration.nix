@@ -238,10 +238,7 @@
 
   boot = {
     initrd = {
-      luks.devices."cryptroot".crypttabExtraOpts = [
-        "fido2-device=auto"
-        "token-timeout=2s"
-      ];
+      # FIDO2 unlock opts for cryptroot come from modules/fido.nix.
 
       # ── Keep the ATNA40CT03-0 eDP panel powered through stage 1 ──────────
       # Stage 1 loads the real display stack (`msm`) because the UEFI GOP
