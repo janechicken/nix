@@ -2418,6 +2418,29 @@ in
   };
 
   config = {
+    # Start the compositor from the login shell of the tty1 getty autologin
+    # (services.getty in modules/hyprland.nix), i.e. the moment the LUKS unlock
+    # is done, without a display manager.
+    #
+    # `.zprofile` is sourced by the login shell `login` execs, before
+    # `.zshrc`. `start-hyprland` is Hyprland's own watchdog launcher (it
+    # restarts the compositor only if it exits *uncleanly*, and exits itself on
+    # a clean `hyprctl dispatch exit`, so logging out does not bounce back in).
+    #
+    # Three guards keep this from firing where it must not:
+    #   - `WAYLAND_DISPLAY` / `DISPLAY` empty: a login shell started *inside* a
+    #     running session (a login shell in kitty, `ssh jane@host`, a tmux
+    #     login shell) inherits the display and never re-execs the compositor.
+    #   - `tty` is /dev/tty1: tty2..tty6 stay ordinary login shells.
+    #   - `exec` replaces the shell, so when the session ends the VT is
+    #     released back to getty instead of leaving a shell without a
+    #     compositor on a tty that has none.
+    programs.zsh.profileExtra = ''
+      if [[ -z "''${WAYLAND_DISPLAY:-}" && -z "''${DISPLAY:-}" ]] && [[ "$(tty 2>/dev/null)" == /dev/tty1 ]]; then
+        exec start-hyprland
+      fi
+    '';
+
     home.packages =
       with pkgs;
       [
