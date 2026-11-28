@@ -35,8 +35,12 @@
   # Keep Bluetooth headphones permanently on A2DP: dropping the HSP/HFP roles
   # removes the low-quality headset/microphone profiles altogether, and
   # disabling the autoswitch stops WirePlumber from moving the device to
-  # headset mode whenever an application starts recording. A2DP is still
-  # auto-connected, so headsets link up cleanly on boot.
+  # headset mode whenever an application starts recording. Nothing is
+  # auto-connected either (`bluez5.auto-connect = []`): a paired headset stays
+  # off until it is connected explicitly (`bluetui`), so it cannot take the
+  # desktop streams behind the user's back — that was what made a headset that
+  # was merely powered on win over the built-in speaker, and it is also what
+  # leaves `easyeffects_sink`/Waybar showing the wrong device's volume and mute.
   services.pipewire.wireplumber.extraConfig."51-bluez-a2dp-only" = {
     "wireplumber.settings" = {
       "bluetooth.autoswitch-to-headset-profile" = false;
@@ -53,7 +57,9 @@
         matches = [
           { "device.name" = "~bluez_card.*"; }
         ];
-        actions.update-props."bluez5.auto-connect" = [ "a2dp_sink" ];
+        # Empty: never connect an A2DP profile on its own (default is
+        # `[ "a2dp_sink" ]`).
+        actions.update-props."bluez5.auto-connect" = [ ];
       }
     ];
   };

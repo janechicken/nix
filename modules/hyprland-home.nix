@@ -60,6 +60,84 @@ let
   # monitor switch when the other one was asked for its workspace.
   configuredMonitorCount = builtins.length cfg.monitors;
 
+  # One reading of the whole PipeWire graph, used by `volumeScript` and
+  # `audioSyncScript` so both agree on *which* sink is audible and what its
+  # state is. Takes a full `pw-dump` document on stdin and prints one TSV line:
+  #
+  #   <easyeffects_sink id> <its displayed volume> <its muted 0|1>
+  #   <active hardware sink id> <its displayed volume> <its muted 0|1>
+  #
+  # with `-1` for a field that does not exist (EasyEffects not running, nothing
+  # routed, no hardware sink at all).
+  #
+  # "Displayed volume" is the cubic-percent value `wpctl get-volume` prints
+  # (`cbrt(channelVolumes[0])`, 0.65 for a 0.274625 linear gain), so it can be
+  # written straight back with `wpctl set-volume` and compared with `=` between
+  # two nodes without float noise.
+  #
+  # The active sink is found by following the default sink's output links
+  # through the filter chain (EasyEffects' level/spectrum nodes) until a
+  # non-virtual `Audio/Sink` is reached — the same walk the old `active_sink()`
+  # in `volumeScript` did inline, now shared. When the default sink is already
+  # hardware (EasyEffects not running) it is returned as-is, which the inline
+  # version missed and `volumeScript` had to paper over with a fallback.
+  audioStateJq = ''
+    def is_hw:
+      ((.info.props."media.class" // "") == "Audio/Sink")
+      and (((.info.props."node.virtual" // false) | tostring) != "true");
+
+    def gain: (.info.params.Props[0].channelVolumes[0] // 1);
+    def muted: ((.info.params.Props[0].mute // false) == true);
+    def disp: ((gain | pow(.; 1 / 3)) * 100 | round) / 100;
+
+    def active($doc; $start):
+      (reduce ($doc[] | select(.type == "PipeWire:Interface:Link")) as $l ({};
+          .[($l.info["output-node-id"] | tostring)] += [$l.info["input-node-id"]]
+        )) as $adj
+      | { queue: (($adj[$start | tostring]) // []),
+          seen: (($adj[$start | tostring]) // []),
+          found: null }
+      | until(
+          (.queue | length) == 0 or .found != null;
+          . as $s
+          | $s.queue[0] as $n
+          | ([$doc[] | select(.type == "PipeWire:Interface:Node" and .id == $n)] | first) as $nd
+          | if $nd != null and ($nd | is_hw)
+            then .found = $n
+            else (($adj[$n | tostring]) // []) as $next
+              | .queue = ($s.queue[1:] + [$next[] | select(. as $x | ($s.seen | index($x)) | not)])
+              | .seen = ($s.seen + $next)
+            end)
+      | .found // empty;
+
+    . as $doc
+    | ([$doc[]
+        | select(.type == "PipeWire:Interface:Metadata"
+                 and ((.props."metadata.name" // "") == "default"))] | first) as $md
+    | (($md.metadata // [])
+       | map(select(.key == "default.audio.sink"))
+       | first | .value.name) as $dflt_name
+    | ([$doc[]
+        | select(.type == "PipeWire:Interface:Node"
+                 and ((.info.props."node.name" // "") == $dflt_name))] | first) as $dflt
+    | ([$doc[]
+        | select(.type == "PipeWire:Interface:Node"
+                 and ((.info.props."node.name" // "") == "easyeffects_sink"))] | first) as $ee
+    | (if $dflt == null then null
+       elif ($dflt | is_hw) then $dflt.id
+       else active($doc; $dflt.id) end) as $active_id
+    | ([$doc[]
+        | select(.type == "PipeWire:Interface:Node" and .id == $active_id)] | first) as $active
+    | [ ($ee.id // -1),
+        (if $ee == null then -1 else ($ee | disp) end),
+        (if $ee == null then -1 else (if ($ee | muted) then 1 else 0 end) end),
+        ($active.id // -1),
+        (if $active == null then -1 else ($active | disp) end),
+        (if $active == null then -1 else (if ($active | muted) then 1 else 0 end) end)
+      ]
+    | @tsv
+  '';
+
   # Volume and mute (PipeWire/WirePlumber) with a SwayOSD progress bar. `wpctl`
   # keeps the 100 % cap (`-l 1`) and the OSD is a layer surface, so volume
   # changes never touch the notification daemon (`swaync`). `swayosd-client
@@ -89,17 +167,20 @@ let
   # (0.60 -> 76, 0.80 -> 102 of 127 on `org.bluez.MediaTransport1` `Volume`), so
   # the headset's own A2DP volume follows.
   #
-  # The step is taken from the sink that is actually playing (default sink output
-  # ports followed through the filter chain to the first non-virtual `Audio/Sink`)
-  # rather than from the mirrored virtual node, so a volume change made on the
-  # headset itself is honoured instead of being overwritten by the next key press.
-  # Volume steps are absolute (audible level ± 5 %, clamped to 0..1) and then
-  # applied to every hardware sink, so a speaker/headset switch never jumps to a
-  # stale level. Mute stays explicit `set-mute 0|1` (never `toggle`), its target
-  # state is read from the default sink (one press always flips what the user
-  # sees), and a plain `set-mute` on the default sink remains as the fallback when
-  # no hardware sink is visible. Same reasoning as `micMuteScript` below, for the
-  # output side.
+  # The step is taken from the sink that is actually playing (`audioStateJq`
+  # above: default sink output links followed through the filter chain to the
+  # first non-virtual `Audio/Sink`) rather than from the mirrored virtual node,
+  # so a volume change made on the headset itself is honoured instead of being
+  # overwritten by the next key press. Volume steps are absolute (audible level
+  # ± 5 %, clamped to 0..1) and then applied to every hardware sink, so a
+  # speaker/headset switch never jumps to a stale level. `up` also clears the
+  # mute (`down` never sets it): a level change that leaves the sink `[MUTED]`
+  # is the second half of the `[MUTE]` desync. Mute stays explicit `set-mute
+  # 0|1` (never `toggle`), and its direction is read from the *audible* sink for
+  # the same reason. A plain `set-mute`/`set-volume` on the default sink remains
+  # as the fallback when no hardware sink is visible, and as the mirror of what
+  # was just done to the hardware so pavucontrol shows it. Same reasoning as
+  # `micMuteScript` below, for the output side.
   volumeScript = pkgs.writeShellApplication {
     name = "hypr-volume";
     runtimeInputs = [
@@ -128,49 +209,25 @@ let
         ids+=("$id")
       done <<<"$hw"
 
-      # The hardware sink the audio is really going out of: follow the default
-      # sink's output ports through the filter chain (EasyEffects' level and
-      # spectrum nodes) until a non-virtual `Audio/Sink` is reached. Its level is
-      # the one that is audible, and it is also where a volume change made on the
-      # headset itself lands, so the step is taken from there when it exists.
-      active_sink() {
-        local dflt
-        dflt="$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk 'NR == 1 { print $2 }' | tr -d ,)"
-        [ -n "$dflt" ] || return 0
-        jq -r --argjson start "$dflt" '
-          def active($doc; $start):
-            ([$doc[] | select(.type == "PipeWire:Interface:Node") | {(.id | tostring): .}] | add) as $nodes
-            | (reduce ($doc[] | select(.type == "PipeWire:Interface:Link")) as $l ({};
-                .[($l.info["output-node-id"] | tostring)] += [$l.info["input-node-id"]]
-              )) as $adj
-            | { queue: (($adj[$start | tostring]) // []),
-                seen: (($adj[$start | tostring]) // []),
-                found: null }
-            | until(
-                (.queue | length) == 0 or .found != null;
-                . as $s
-                | $s.queue[0] as $n
-                | ($nodes[$n | tostring]) as $nd
-                | if $nd != null
-                    and ($nd.info.props["media.class"] // "") == "Audio/Sink"
-                    and ((($nd.info.props["node.virtual"] // false) | tostring) != "true")
-                  then .found = $n
-                  else (($adj[$n | tostring]) // []) as $next
-                    | .queue = ($s.queue[1:] + [$next[] | select(. as $x | ($s.seen | index($x)) | not)])
-                    | .seen = ($s.seen + $next)
-                  end)
-            | .found // empty;
-          active(.; $start)
-        ' <<<"$dump"
-      }
+      # The hardware sink the audio is really going out of, and the state of it
+      # and of the EasyEffects virtual node (`audioStateJq` above): following the
+      # default sink's output links through the filter chain to a non-virtual
+      # `Audio/Sink`. Its level is the one that is audible, and it is also where
+      # a volume change made on the headset itself lands, so steps and the mute
+      # direction are taken from there rather than from the virtual node, which
+      # lags behind it (see `audioSyncScript`).
+      audio_state="$(jq -r '${audioStateJq}' <<<"$dump")"
+      hw_id=-1 hw_vol=-1 hw_mute=-1
+      # Only the hardware fields are used here; the virtual node is mirrored by
+      # writing the same value to `@DEFAULT_AUDIO_SINK@`.
+      read -r _ _ _ hw_id hw_vol hw_mute <<<"$audio_state" || :
 
       case "$action" in
         up|down)
           # Step from the audible level, then push that absolute level to every
           # hardware sink. `-l 1` keeps the 100 % cap.
-          ref_id="$(active_sink)"
-          if [ -n "$ref_id" ]; then
-            ref="$(wpctl get-volume "$ref_id" | awk '{ print $2 }')"
+          if [ "$hw_id" != "-1" ]; then
+            ref="$hw_vol"
           else
             ref="$(wpctl get-volume @DEFAULT_AUDIO_SINK@ | awk '{ print $2 }')"
           fi
@@ -189,11 +246,28 @@ let
           # running, the hardware sink itself otherwise) so Waybar, SwayOSD and
           # pavucontrol show the level that is actually playing.
           wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ "$target" || :
+
+          # Raising the volume always ends in sound: a press that only moved a
+          # level while the sink stayed `[MUTED]` (muted, then a headset connect
+          # that created a fresh unmuted node, or a stale virtual node) is the
+          # other half of the `[MUTE]` desync, so `up` clears the mute on the
+          # same nodes it just set. `down` never mutes.
+          if [ "$action" = up ]; then
+            for id in "''${ids[@]}"; do
+              wpctl set-mute "$id" 0 || :
+            done
+            wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 || :
+          fi
           ;;
         mute)
-          # The default sink carries the state the user sees (OSD, Waybar), so
-          # it decides the direction: muted now means unmute, else mute.
-          if wpctl get-volume @DEFAULT_AUDIO_SINK@ | grep -q '\[MUTED\]'; then
+          # The audible sink decides the direction: the virtual node can lag
+          # behind it (EasyEffects never copies the hardware state onto its own
+          # node), and flipping *its* stale state would mute an unmuted system,
+          # or leave the user pressing mute forever while Waybar already said
+          # `[MUTE]`.
+          if [ "$hw_id" != "-1" ]; then
+            if [ "$hw_mute" = "1" ]; then state=0; else state=1; fi
+          elif wpctl get-volume @DEFAULT_AUDIO_SINK@ | grep -q '\[MUTED\]'; then
             state=0
           else
             state=1
@@ -217,7 +291,14 @@ let
           ;;
       esac
 
-      out="$(wpctl get-volume @DEFAULT_AUDIO_SINK@)"
+      # Read back from the sink that is really playing (falling back to the
+      # default sink, i.e. the mirrored virtual node, when nothing is routed) so
+      # the OSD shows the level that is audible.
+      if [ "$hw_id" != "-1" ]; then
+        out="$(wpctl get-volume "$hw_id")"
+      else
+        out="$(wpctl get-volume @DEFAULT_AUDIO_SINK@)"
+      fi
       pct="$(echo "$out" | awk '{ printf "%d", ($2 * 100) + 0.5 }')"
       if echo "$out" | grep -q '\[MUTED\]'; then
         icon="audio-volume-muted-symbolic"
@@ -237,6 +318,87 @@ let
         --custom-icon "$icon" \
         --custom-progress "$(awk -v p="$pct" 'BEGIN { printf "%.2f", p / 100 }')" \
         --custom-progress-text "$text"
+    '';
+  };
+
+  # Keeps the EasyEffects virtual sink's volume/mute equal to the hardware sink
+  # the audio is really playing out of, so Waybar (whose wireplumber module
+  # reads the *default* sink, i.e. `easyeffects_sink`) and `hypr-volume` can
+  # never disagree about what the user hears.
+  #
+  # Without it the virtual node is a display that nothing maintains. Measured
+  # live on the Bluetooth sink: `wpctl set-mute <bluez_output> 1` left
+  # `easyeffects_sink` at `Volume: 0.65` unmuted, and
+  # `wpctl set-volume <bluez_output> 0.50` left it at `0.65` — EasyEffects never
+  # copies the hardware state back onto its own node. Combined with
+  # `hypr-volume` muting every hardware sink at once, that produced the reported
+  # `[MUTE]` while the headset played: mute (all hardware + virtual), then
+  # connect a headset, which arrives as a *fresh* node with its own unmuted
+  # route state — audio back, `easyeffects_sink` still muted, Waybar still
+  # `[MUTE]`.
+  #
+  # One-way on purpose: hardware is the truth, the virtual node is the display.
+  # Nothing writes the virtual state back, so this cannot fight `hypr-volume`
+  # (which writes both) or the headset's own volume buttons; a value that is
+  # already equal is not written again, so a pass triggered by our own write
+  # finds nothing to do and the loop converges instead of ping-ponging. `-1`
+  # fields mean "EasyEffects not running" / "nothing routed" — nothing to do.
+  audioSyncScript = pkgs.writeShellApplication {
+    name = "hypr-audio-sync";
+    runtimeInputs = [
+      pkgs.jq
+      pkgs.pipewire
+      pkgs.wireplumber
+    ];
+    text = ''
+      sync_once() {
+        local dump audio_state ee_id ee_vol ee_mute hw_id hw_vol hw_mute
+        dump="$(pw-dump 2>/dev/null)" || return 0
+        [ -n "$dump" ] || return 0
+        audio_state="$(jq -r '${audioStateJq}' <<<"$dump" 2>/dev/null)" || return 0
+        [ -n "$audio_state" ] || return 0
+        read -r ee_id ee_vol ee_mute hw_id hw_vol hw_mute <<<"$audio_state" || return 0
+
+        [ "$ee_id" != "-1" ] || return 0
+        [ "$hw_id" != "-1" ] || return 0
+
+        if [ "$ee_mute" != "$hw_mute" ]; then
+          wpctl set-mute "$ee_id" "$hw_mute" || :
+        fi
+        if [ "$ee_vol" != "$hw_vol" ]; then
+          wpctl set-volume "$ee_id" "$hw_vol" || :
+        fi
+      }
+
+      # React to everything that can change what is audible: nodes (volume,
+      # mute, state, a device appearing/vanishing), links (EasyEffects
+      # re-routing its output stream to another sink), devices, and the
+      # WirePlumber `default` metadata (a default-sink switch). Client events
+      # are filtered out on purpose: this script's own `pw-dump`/`wpctl` calls
+      # are clients, and reacting to them would keep re-triggering itself.
+      follow() {
+        pw-dump -m 2>/dev/null | jq --unbuffered -r '
+          .[]
+          | select(.type == "PipeWire:Interface:Node"
+                   or .type == "PipeWire:Interface:Link"
+                   or .type == "PipeWire:Interface:Device"
+                   or .type == "PipeWire:Interface:Metadata")
+          | "changed"
+        ' 2>/dev/null | while read -r _; do
+          # Coalesce bursts into one pass: the first dump lists every object,
+          # and EasyEffects re-links several nodes at once when it switches
+          # devices.
+          while read -r -t 0.2 _; do :; done
+          sync_once
+        done
+      }
+
+      # `pw-dump -m` ends when PipeWire/WirePlumber goes away; reconnect rather
+      # than exiting so a PipeWire restart does not need a unit restart.
+      while true; do
+        follow || :
+        sleep 1
+      done
     '';
   };
 
@@ -2745,18 +2907,30 @@ in
 
           # PipeWire sink volume through Waybar's native wireplumber module (it
           # is compiled in: the waybar binary links libwireplumber-0.5, so no
-          # libpulse compatibility layer is involved). Scrolling is the
-          # module's own volume control; `scroll-step = 5` is 5 % per notch on
-          # its default `cubic_percent` scale.
+          # libpulse compatibility layer is involved). The module reads the
+          # *default* sink, which is EasyEffects' virtual `easyeffects_sink`
+          # while the daemon runs; the `hypr-audio-sync` user unit keeps that
+          # node's volume and mute equal to the hardware sink the audio really
+          # plays out of, so the percentage and the MUTE flag are the audible
+          # state rather than whatever the virtual node was left at.
+          #
+          # Click and scroll go through `hypr-volume` instead of the module's own
+          # controls: the module would write to `easyeffects_sink`, a
+          # `support.null-audio-sink` whose monitor ports bypass the node's own
+          # volume/mute, so its scroll would move a node with no gain — and the
+          # sync unit would put the number straight back. `scroll-step` is
+          # dropped for the same reason; the 5 % step lives in `hypr-volume`,
+          # together with the OSD and the 100 % cap.
           wireplumber = {
             format = "[󰕾 {volume}%]"; # md-volume_high
             format-muted = "[󰝟 MUTE]"; # md-volume_off
             format-bluetooth = "[󰂯 {volume}%]";
             format-bluetooth-muted = "[󰂲 MUTE]";
             tooltip-format = "{node_name} — {volume}%";
-            scroll-step = 5;
             on-click = "${pkgs.pavucontrol}/bin/pavucontrol";
-            on-click-right = "${pkgs.wireplumber}/bin/wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle";
+            on-click-right = "${volumeScript}/bin/hypr-volume mute";
+            on-scroll-up = "${volumeScript}/bin/hypr-volume up";
+            on-scroll-down = "${volumeScript}/bin/hypr-volume down";
           };
 
           clock = {
@@ -3524,6 +3698,32 @@ in
     services.swayosd = {
       enable = true;
       stylePath = swayosdStyle;
+    };
+
+    # Keep `easyeffects_sink`'s volume/mute in step with the hardware sink the
+    # audio is really playing out of (see `audioSyncScript`). Waybar's
+    # wireplumber module reads the default sink, so without this the bar shows
+    # whatever the virtual node was last left at — the `[MUTE]` while the
+    # headset plays, and a stale percentage after a volume change made on the
+    # headset itself. Runs for the session, restarts with PipeWire (the script
+    # reconnects on its own) and is `WantedBy`/`PartOf` graphical-session.target
+    # like every other session unit here.
+    systemd.user.services.hypr-audio-sync = {
+      Unit = {
+        Description = "Mirror the audible hardware sink onto the EasyEffects sink";
+        PartOf = [ "graphical-session.target" ];
+        After = [
+          "pipewire.service"
+          "wireplumber.service"
+          "easyeffects.service"
+        ];
+      };
+      Service = {
+        ExecStart = "${audioSyncScript}/bin/hypr-audio-sync";
+        Restart = "always";
+        RestartSec = 2;
+      };
+      Install.WantedBy = [ "graphical-session.target" ];
     };
 
     # Hyprsunset: automatic night light. The HM module writes
