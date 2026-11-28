@@ -444,6 +444,28 @@ let
     '';
   };
 
+  # Backs `xdg.configFile."hypr/xdph.conf"` (see the comment there). 10 s is
+  # ~4x the gap between the three picker invocations of one screenshare, and
+  # short enough that a deliberate later share still gets a fresh picker.
+  # hyprland-share-picker SEGVs at exit on aarch64 (coredumpctl: heap-free in
+  # main, *after* the selection is printed), and hyprutils' CProcess::runSync
+  # ignores exit codes anyway — so judge the answer by its stdout, never by $?.
+  pickerDedupe = pkgs.writeShellScript "xdph-picker-dedupe" ''
+    cache="''${XDG_RUNTIME_DIR:-/tmp}/xdph-picker-last"
+    coreutils=${pkgs.coreutils}/bin
+    if [ -s "$cache" ] && [ "$(( $($coreutils/date +%s) - $($coreutils/stat -c %Y "$cache") ))" -lt 10 ]; then
+      $coreutils/cat "$cache"
+      exit 0
+    fi
+    out=$(hyprland-share-picker "$@" 2>/dev/null)
+    case "$out" in
+      *"[SELECTION]"*) ;;
+      *) exit 1 ;;
+    esac
+    printf '%s\n' "$out" > "$cache"
+    printf '%s\n' "$out"
+  '';
+
   # `cursor.default_monitor` (Hyprland 0.57.2 config key `cursor:default_monitor`,
   # "the name of a default monitor for the cursor to be set to on startup") and
   # the matching `xrandr --primary` for XWayland. Both are single-line Lua
@@ -2551,6 +2573,19 @@ in
       early-exit = ["all"]
       actions-on-enter = ["save-to-clipboard"]
       actions-on-escape = ["exit"]
+    '';
+
+    # xdg-desktop-portal-hyprland runs `hyprland-share-picker` once per
+    # ScreenCast session. Vesktop opens three sessions per screenshare on
+    # Wayland (`desktopCapturer.getSources()`, Chromium's WebRTCPipeWireCapturer,
+    # and Discord's Go Live preview + stream). Setting `allow_token_by_default`
+    # lets xdph issue restore tokens, and `custom_picker_binary` replays the
+    # selection across the rapid follow-up sessions of the same share.
+    xdg.configFile."hypr/xdph.conf".text = ''
+      screencopy {
+          allow_token_by_default = true
+          custom_picker_binary = ${pickerDedupe}
+      }
     '';
 
     # Hyprland 0.57+ Lua configuration; NixOS provides the package and xdg portal.
