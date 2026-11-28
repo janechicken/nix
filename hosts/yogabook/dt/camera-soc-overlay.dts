@@ -677,3 +677,13 @@
 		bias-disable;
 	};
 };
+
+/* ACPI \_SB.I2C6 = QUP_0_SE_5 (0xb94000, GPIO 20/21): hosts \_SB.PML0
+ * (QCOM0FC6, camera companion PMIC "Leica #0" @ 0x08, 100 kHz). Enabled
+ * without children first so we can verify 0x08/0x09 and read its chip ID
+ * after driving shared camera-enable GPIO 106 high.
+ */
+&i2c5 {
+	status = "okay";
+	clock-frequency = <100000>;
+};
