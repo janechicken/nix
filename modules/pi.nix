@@ -1,13 +1,10 @@
 {
   pkgs,
   inputs,
-  lib,
   ...
 }:
 
 let
-  isX86 = pkgs.stdenv.hostPlatform.isx86_64;
-
   # The only extension wired in: the Refuseless provider
   # (api.refuseless.com, [OI]-compatible). Passed via --extension so pi loads
   # it from the repo tree; the API key comes from the environment
@@ -35,7 +32,9 @@ in
   # which causes pi-nix's `osConfig.wsl.enable or false` check to fail with a
   # type error. A plain definition (priority 100) cleanly overrides mkDefault null
   # without a conflicting-definitions error.
-  _module.args.osConfig = { wsl.enable = false; };
+  _module.args.osConfig = {
+    wsl.enable = false;
+  };
 
   # ===========================================================================
   # pi coding agent (pi.dev)
@@ -86,30 +85,7 @@ in
     environment = "${piEnv}";
   };
 
-  home.packages = lib.optionals isX86 [
-    # IDA Pro wrapper; also exposes ida-pro-mcp / idalib-mcp with the IDA lib
-    # environment, which the MCP entry below relies on.
-    pkgs.ida-pro
-  ];
-
-  # IDA MCP bridge (x86_64 only; IDA is proprietary and not packaged).
-  # idalib-mcp is the headless supervisor: call its set_target(path) tool to
-  # open or switch a binary, auto-analysis runs on set_target.
-  programs.pi.coding-agent.mcp = lib.mkIf isX86 {
-    mcpServers.idalib-mcp = {
-      command = "${pkgs.ida-pro}/bin/idalib-mcp";
-      timeout = 1800000;
-    };
-  };
-
-  # --- IDA MCP plugin (RPC server inside the IDA GUI, port 13337, x86_64 only)
-  # `ida-pro-mcp --install` does this imperatively but also writes configs for
-  # other tools (claude/cursor); do it declaratively instead. The python3.*
-  # glob survives nixpkgs python bumps.
-  home.activation.installIdaMcpPlugin = lib.mkIf isX86 (
-    lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-      mkdir -p $HOME/.idapro/plugins
-      ln -sfn ${pkgs.ida-pro-mcp}/lib/python3.*/site-packages/ida_pro_mcp/mcp-plugin.py $HOME/.idapro/plugins/mcp-plugin.py
-    ''
-  );
+  # IDA Pro (wrapper + ida-pro-mcp / idalib-mcp) and the REA MCP server are
+  # wired up in modules/rea.nix — IDA 9.5 is native on both hosts, so there is
+  # no arch gate left here.
 }

@@ -29,6 +29,7 @@
     ../../modules/syncthing.nix
     ../../modules/obsidian.nix
     ../../modules/renix.nix
+    ../../modules/rea.nix
     ../../secrets/home-secrets.nix
   ];
 
