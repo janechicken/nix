@@ -74,6 +74,39 @@
   # and keeps signing on.
   programs.git.signing.signByDefault = lib.mkForce false;
 
+  # Pin EasyEffects' output to the built-in speaker instead of following the
+  # system default output device.
+  #
+  # `StreamOutputs.useDefaultOutputDevice` defaults to `true`, which makes
+  # `Manager::refreshDefaultDevicesForEeDefault()` (pw_manager.cpp) call
+  # `bestHardwareOutputDeviceName()` and set `outputDevice` to the
+  # highest-`priority.session` hardware sink whenever the node list changes. The
+  # mahua `Speaker` route sits at `1009` (UCM `PlaybackPriority 200`, the same
+  # knob that keeps `HDMI0`/`HDMI1` at 721/705) while a connected A2DP headset is
+  # `1010`, and `51-bluez-a2dp-only` (modules/audio.nix) auto-connects headsets
+  # on boot — so a headset that is merely powered on always won, and every
+  # EasyEffects start re-routed `ee_soe_output_level` to `bluez_output.*`: all
+  # desktop audio to the buds, built-in speakers silent.
+  #
+  # Raising the speaker's `priority.session` above 1010 is *not* enough — tested
+  # live with a WirePlumber `monitor.alsa.rules` override to 1100 (confirmed in
+  # `pw-dump`), EasyEffects then *recorded* the speaker in `outputDevice` while
+  # the actual graph link still went to `bluez_output.*`. Turning
+  # `useDefaultOutputDevice` off is what makes EasyEffects put an explicit
+  # target on its output stream; verified across three EasyEffects restarts with
+  # the buds connected (`ee_soe_output_level ->
+  # alsa_output.platform-sound.HiFi__Speaker__sink`).
+  #
+  # The headset stays reachable: pick it from EasyEffects' tray "Output Device"
+  # menu, which sets `outputDevice` in its mutable KConfig DB (a later
+  # `home-manager` activation re-applies this pin).
+  services.easyeffects.settings = {
+    StreamOutputs = {
+      useDefaultOutputDevice = false;
+      outputDevice = "alsa_output.platform-sound.HiFi__Speaker__sink";
+    };
+  };
+
   xdg.userDirs = {
     enable = true;
     createDirectories = true;
