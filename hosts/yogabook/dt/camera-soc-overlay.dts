@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 /*
  * Lenovo Yoga Slim 7 14Q8Y11 (83QR, Snapdragon X2 Plus / Mahua) —
- * SoC-level camera subsystem: CAMSS + CSIPHY0/1/4 + CCI0/CCI1 + TLMM pins.
+ * SoC-level camera subsystem: CAMSS + CSIPHY0/4 + CCI0/1 + TLMM pins, plus
+ * the front RGB sensor (OmniVision OV08X40) on CSIPHY4 / MCLK4 / CCI0.
  *
  * Upstream 7.4-rc3 has no camera nodes in glymur.dtsi / mahua.dtsi (the
  * platform DTs stop at camcc), so this overlay supplies the whole SoC side.
@@ -13,11 +14,22 @@
  * (DSDT0000.bin, Lenovo 83QR):
  *
  *   _SB.MPCS (QCOM0F98, _STA=0x0F) — CSI PHYs
- *     0x0ACE4000 0x2000  IRQ GSI 0x1FD (509) -> GIC_SPI 477   CSIPHY0
- *     0x0ACE6000 0x2000  IRQ GSI 0x1FE (510) -> GIC_SPI 478   CSIPHY1
- *     0x0ACEC000 0x2000  IRQ GSI 0x09A (154) -> GIC_SPI 122   CSIPHY4
- *     (GSI = GIC_SPI + 32 on this platform; the CSITPG blocks 0x0ACF6000/
- *      7000/8000 are mapped by CAMSS, see below.)
+ *     GBUF: 0x0ACE4000 0x2000 IRQ GSI 0x1FD (509) -> GIC_SPI 477  CSIPHY0
+ *           0x0ACE6000 0x2000 IRQ GSI 0x1FE (510) -> GIC_SPI 478  CSIPHY1
+ *           0x0ACEC000 0x2000 IRQ GSI 0x09A (154) -> GIC_SPI 122  CSIPHY4
+ *     KBUF: 0x0ACE4000 + 0x0ACEC000 only (GSI 0x1FD, 0x09A)
+ *     _CRS returns KBUF when (SDFE == 0xA1 && SOID == 0x02CF) or
+ *     (SDFE == 0xA8 && SOID == 0x02D9), i.e. on this board.  **There is no
+ *     CSIPHY1 (0x0ACE6000) on 83QR**, which the vendor CSIPHY resource blobs
+ *     confirm: qccammipicsi_ext8480/c1kd.bin only powers csiphy0 + csiphy4,
+ *     while c1md.bin (the GBUF/other-board variant) also lists csiphy1.
+ *     A phy@ace6000 node therefore had no hardware behind it: it never bound,
+ *     and camss failed with "csiphy 0 init fail" because
+ *     devm_phy_get_by_of_node() on the CSIPHY0 node kept returning
+ *     -EPROBE_DEFER while that bogus sibling sat in the deferred list.
+ *     It is removed here.
+ *     (GSI = GIC_SPI + 32 on this platform; the CSITPG blocks
+ *      0x0ACF6000/7000/8000 are mapped by CAMSS, see below.)
  *
  *   _SB.CAMP (QCOM0F32, _STA=0x0F) — CCI
  *     0x0AC15000 0x1000   cci0
@@ -30,29 +42,80 @@
  *     (GSI 489) and vfe_lite1 = 860 (GSI 892, _SB.SISP) — so cci0 gets 456
  *     and cci1 gets 859; GSI 252 (SPI 220) is the third CAMP interrupt and is
  *     not consumed by any in-tree driver, so it is intentionally not wired.
+ *     Clocks / rails come from the vendor resource blob
+ *     qccamplatform_ext8480/camp_res_qrd.bin, which powers _SB.CAMP with
+ *     rail_mmcx, gcc_camera_xo_clk, gcc_camera_ahb_clk, cam_cc_gdsc_clk,
+ *     cam_cc_titan_top_gdsc, cam_cc_camnoc_axi_{rt,nrt}_clk,
+ *     **cam_cc_cpas_ahb_clk + cam_cc_core_ahb_clk**, cam_cc_cpas_fast_ahb_clk,
+ *     gcc_camera_{hf,sf}_axi_clk and cam_cc_cci_{0,1}_clk.  cam_cc_cpas_ahb_clk
+ *     was missing here and is added: the CCI register block hangs off CPAS, so
+ *     without its AHB clock the block never acknowledges CCI_RESET_CMD and
+ *     cci_reset() times out.  Clock/power-domain ordering matches the
+ *     in-tree reference for the same 0xAC15000/0xAC16000 CCI IP on milos
+ *     (arch/arm64/boot/dts/qcom/milos.dtsi): soc/core AHB + CPAS AHB + CCI,
+ *     gated by the camera top GDSC.
  *
- * CAMSS register layout, clocks, GDSCs and interconnects are taken verbatim
- * from Documentation/devicetree/bindings/media/qcom,glymur-camss.yaml in the
- * pinned 7.4-rc3 tree. _SB.CAMS/_SB.CAMF/_SB.CAMT/_SB.CAMU carry no _CRS
- * (addresses are not exposed through ACPI), so the binding is the only
- * source; the IRQ list it documents is a subset of _SB.VFE0's GSI list
- * (601 = GSI 633, 603 = GSI 635, 457 = GSI 489, 270 = GSI 302,
- *  271 = GSI 303, 458 = GSI 490), which confirms the binding values.
+ *   Live-boot findings that drove this revision (journal, 7.4-rc3):
+ *     i2c-qcom-cci ac15000.cci / ac16000.cci: "probe with driver
+ *       i2c-qcom-cci failed with error -110" ~1.7 ms after
+ *       "deferred probe timeout, ignoring dependency", with *no* message from
+ *       the driver itself.  -110 (ETIMEDOUT) cannot come from cci_reset() here
+ *       (that path prints "CCI reset timeout" and blocks for 100 ms) nor from
+ *       clk_branch_wait() (BRANCH_HALT prints a WARN).  It comes from
+ *       platform_probe() -> dev_pm_domain_attach() -> __genpd_dev_pm_attach():
+ *       genpd_get_from_provider() could not resolve
+ *       <&camcc CAM_CC_TITAN_TOP_GDSC>, and
+ *       driver_deferred_probe_check_state() (CONFIG_DRIVER_DEFERRED_PROBE_TIMEOUT
+ *       is 0, so it is terminal once initcalls are done) turned the
+ *       would-be -EPROBE_DEFER into a hard -ETIMEDOUT, after which the device
+ *       is never retried.  camcc-glymur is a module and had not registered its
+ *       GDSCs yet.  The CCI nodes keep the same <&camcc CAM_CC_TITAN_TOP_GDSC>
+ *       power domain as camss (which does bind), so the dependency graph is
+ *       now identical for both consumers.
+ *     qcom-mipi-csi2-phy ace{4,c,e}000.phy: "Missing port@0".  See below.
  *
  * Driver requirements checked against the 7.4-rc3 sources:
  *   - phy-qcom-mipi-csi2-core.c matches on "qcom,x1e80100-csi2-phy" only, so
- *     the glymur compatible is followed by that fallback. probe() needs
+ *     the glymur compatible is followed by that fallback.  probe() needs
  *     3 clocks ("core"/"timer"/"ahb"), a mandatory OPP table
  *     (devm_pm_opp_of_add_table() is fatal), 3 power domains
- *     ("top"/"mmcx"/"mx"), and port@0 with data-lanes.
- *     vdda-0p9/vdda-1p2 are not wired yet: devm_regulator_bulk_get() with
- *     NORMAL_GET falls back to a dummy regulator, so probe still succeeds.
+ *     ("top"/"mmcx"/"mx"), the two supplies vdda-0p9/vdda-1p2, and
+ *     phy_qcom_mipi_csi2_parse_routing().
+ *     **parse_routing() calls fwnode_graph_get_endpoint_by_id(dev, 0, 0, 0)
+ *     with flags == 0, so enabled_only == true and every endpoint whose
+ *     remote is not an available device is skipped — and
+ *     fwnode_device_is_available(NULL) is false.  A port@0 endpoint without a
+ *     `remote-endpoint` is therefore invisible and probe() bails out with
+ *     "Missing port@0".**  Each PHY input now carries a remote-endpoint to a
+ *     real sensor endpoint; that was the whole reason none of the three PHYs
+ *     bound.
+ *     vdda-0p9/vdda-1p2 are wired to the rails the vendor CSIPHY blob
+ *     (qccammipicsi_ext8480/c1kd.bin) actually uses: LDO1_F_E1 (0.88 V) and
+ *     LDO4_F_E1 (1.2 V) — vreg_l1f_e1_0p88 / vreg_l4f_e1_1p2 in the base DTB.
  *   - camss.c: camss_detect_legacy_phy() decides by *node name* — the PHY
  *     nodes must be called phy@... — and the new-style PHY path needs
- *     ports 0/1/3 (no port@2: there is no CSIPHY2 on Glymur). Without a
+ *     ports 0/1/3 (no port@2: there is no CSIPHY2 on Glymur).  Without a
  *     sensor endpoint camss_parse_ports() simply skips the port, and no
  *     "top" reg is provided, so camss_read_version() does no register access
  *     and probe cannot hang.
+ *   - ov08x40.c: needs `clocks` (exactly one, read with
+ *     devm_v4l2_sensor_clk_get(dev, NULL)), and clk_get_rate() must be exactly
+ *     OV08X40_XVCLK == 19.2 MHz, hence the assigned-clock-rates below;
+ *     reset-gpios is optional (GPIOD_OUT_HIGH, active low = XSHUTDOWN);
+ *     dovdd/avdd/dvdd are requested with devm_regulator_bulk_get(), which
+ *     falls back to dummy regulators when the rails are not described (see
+ *     the PMIC note at the sensor node); 2 or 4 data lanes and a
+ *     link-frequency from {400 MHz, 749 MHz} are required.  The first
+ *     supported mode is 3856x2416 @ 4 lanes / 400 MHz link frequency.
+ *
+ * Front-sensor facts from the Lenovo 8480 CAB extraction:
+ *   qccamfrontsensor_extension8480/camf_res_qrd.bin — power-up order
+ *     BUCK_BOOST1_B_E0 -> LDO7_I0 -> LDO4_I0 -> LDO2_I0 -> cam_cc_mclk4_clk,
+ *     plus gcc_camera_xo/ahb, cam_cc_gdsc_clk, cam_cc_titan_top_gdsc and
+ *     cam_cc_cpas_ahb_clk; TLMMGPIO 0xEF (239) toggled as the reset line.
+ *   qcsensorsconfigcrd8480/qsh_camera_ov08x_2.json — i2c (bus_type 0),
+ *     400 kHz, 16-bit register addresses, slave_config 16 == 7-bit 0x10,
+ *     DRI on TLMM gpio113.
  */
 
 /dts-v1/;
@@ -60,6 +123,7 @@
 
 #include <dt-bindings/clock/qcom,glymur-camcc.h>
 #include <dt-bindings/clock/qcom,glymur-gcc.h>
+#include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interconnect/qcom,glymur-rpmh.h>
 #include <dt-bindings/interconnect/qcom,icc.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
@@ -201,23 +265,16 @@
 
 			/* Port numbers are indices into csiphy_res_x1e80100[],
 			 * not CSIPHY ids: port@0 -> CSIPHY0, port@1 -> CSIPHY1,
-			 * port@3 -> CSIPHY4. There is no port@2 (no CSIPHY2).
+			 * port@3 -> CSIPHY4. There is no port@2 (no CSIPHY2) and
+			 * no port@1 here (no CSIPHY1 on 83QR); camss skips a port
+			 * whose endpoint is absent.
 			 */
 			port@0 {
 				reg = <0>;
 
 				camss_csiphy0_ep: endpoint {
-					data-lanes = <1 2 3 4>;
+					data-lanes = <1>;
 					remote-endpoint = <&csiphy0_out>;
-				};
-			};
-
-			port@1 {
-				reg = <1>;
-
-				camss_csiphy1_ep: endpoint {
-					data-lanes = <1 2 3 4>;
-					remote-endpoint = <&csiphy1_out>;
 				};
 			};
 
@@ -232,9 +289,30 @@
 		};
 	};
 
+	/*
+	 * CSIPHY0 (0x0ACE4000) — the second camera input of this board.
+	 *
+	 * The sensor behind it is an ST VD55G0 global-shutter IR /
+	 * Windows-Hello part on CAM_CC_MCLK0 (qccamauxsensor_extension8480:
+	 * cami_res_qrd.bin references cam_cc_mclk0_clk, TLMMGPIO 0x6D = 109 as
+	 * its reset and the shared TLMMGPIO 0x6A = 106), and 7.4-rc3 has no
+	 * driver for it (only st-vd55g1.c / st-vd55g4 / st-vd65g4).
+	 *
+	 * phy-qcom-mipi-csi2 cannot bind without a *connected* port@0
+	 * endpoint, and adding a driver-less sensor node would be actively
+	 * harmful: camss_parse_ports() feeds the PHY's remote sensor endpoint
+	 * into its async notifier, so an endpoint that never binds would leave
+	 * camss waiting forever and hide /dev/video* for the working front
+	 * camera as well.  The node is therefore kept fully described but
+	 * disabled, which camss handles by design
+	 * (msm_csiphy_subdev_init() returns early on !of_device_is_available).
+	 * Flip it to "okay" once a VD55G0 driver lands, together with its
+	 * sensor node on the right CCI bus.
+	 */
 	csiphy0: phy@ace4000 {
 		compatible = "qcom,glymur-csi2-phy", "qcom,x1e80100-csi2-phy";
 		reg = <0x0 0x0ace4000 0x0 0x2000>;
+		status = "disabled";
 
 		clocks = <&camcc CAM_CC_CSIPHY0_CLK>,
 			 <&camcc CAM_CC_CSI0PHYTIMER_CLK>,
@@ -250,17 +328,20 @@
 				<&rpmhpd RPMHPD_MX>;
 		power-domain-names = "top", "mmcx", "mx";
 
+		vdda-0p9-supply = <&vreg_l1f_e1_0p88>;
+		vdda-1p2-supply = <&vreg_l4f_e1_1p2>;
+
 		ports {
 			#address-cells = <1>;
 			#size-cells = <0>;
 
-			/* Sensor input: populated by the sensor overlay. */
+			/* Sensor input: still unconnected, see above. */
 			port@0 {
 				reg = <0>;
 
 				csiphy0_in: endpoint {
 					bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
-					data-lanes = <1 2 3 4>;
+					data-lanes = <1>;
 				};
 			};
 
@@ -302,69 +383,7 @@
 		};
 	};
 
-	csiphy1: phy@ace6000 {
-		compatible = "qcom,glymur-csi2-phy", "qcom,x1e80100-csi2-phy";
-		reg = <0x0 0x0ace6000 0x0 0x2000>;
-
-		clocks = <&camcc CAM_CC_CSIPHY1_CLK>,
-			 <&camcc CAM_CC_CSI1PHYTIMER_CLK>,
-			 <&camcc CAM_CC_CORE_AHB_CLK>;
-		clock-names = "core", "timer", "ahb";
-
-		interrupts = <GIC_SPI 478 IRQ_TYPE_EDGE_RISING>;
-
-		operating-points-v2 = <&csiphy1_opp_table>;
-
-		power-domains = <&camcc CAM_CC_TITAN_TOP_GDSC>,
-				<&rpmhpd RPMHPD_MMCX>,
-				<&rpmhpd RPMHPD_MX>;
-		power-domain-names = "top", "mmcx", "mx";
-
-		ports {
-			#address-cells = <1>;
-			#size-cells = <0>;
-
-			port@0 {
-				reg = <0>;
-
-				csiphy1_in: endpoint {
-					bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
-					data-lanes = <1 2 3 4>;
-				};
-			};
-
-			port@1 {
-				reg = <1>;
-
-				csiphy1_out: endpoint {
-					remote-endpoint = <&camss_csiphy1_ep>;
-				};
-			};
-		};
-
-		csiphy1_opp_table: opp-table {
-			compatible = "operating-points-v2";
-
-			opp-300000000 {
-				opp-hz = /bits/ 64 <300000000>;
-				required-opps = <&rpmhpd_opp_low_svs_d1>,
-						<&rpmhpd_opp_low_svs_d1>;
-			};
-
-			opp-400000000 {
-				opp-hz = /bits/ 64 <400000000>;
-				required-opps = <&rpmhpd_opp_low_svs>,
-						<&rpmhpd_opp_low_svs>;
-			};
-
-			opp-480000000 {
-				opp-hz = /bits/ 64 <480000000>;
-				required-opps = <&rpmhpd_opp_svs>,
-						<&rpmhpd_opp_svs>;
-			};
-		};
-	};
-
+	/* CSIPHY4 (0x0ACEC000) — front RGB camera, 4-lane D-PHY. */
 	csiphy4: phy@acec000 {
 		compatible = "qcom,glymur-csi2-phy", "qcom,x1e80100-csi2-phy";
 		reg = <0x0 0x0acec000 0x0 0x2000>;
@@ -383,19 +402,27 @@
 				<&rpmhpd RPMHPD_MX>;
 		power-domain-names = "top", "mmcx", "mx";
 
+		vdda-0p9-supply = <&vreg_l1f_e1_0p88>;
+		vdda-1p2-supply = <&vreg_l4f_e1_1p2>;
+
 		ports {
 			#address-cells = <1>;
 			#size-cells = <0>;
 
+			/* Sensor input. The remote-endpoint is mandatory:
+			 * parse_routing() ignores unconnected endpoints.
+			 */
 			port@0 {
 				reg = <0>;
 
 				csiphy4_in: endpoint {
 					bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
 					data-lanes = <1 2 3 4>;
+					remote-endpoint = <&ov08x40_out>;
 				};
 			};
 
+			/* Output to CAMSS CSID. */
 			port@1 {
 				reg = <1>;
 
@@ -435,8 +462,9 @@
 		interrupts = <GIC_SPI 456 IRQ_TYPE_EDGE_RISING>;
 
 		clocks = <&camcc CAM_CC_CORE_AHB_CLK>,
+			 <&camcc CAM_CC_CPAS_AHB_CLK>,
 			 <&camcc CAM_CC_CCI_0_CLK>;
-		clock-names = "ahb", "cci";
+		clock-names = "core_ahb", "cpas_ahb", "cci";
 
 		power-domains = <&camcc CAM_CC_TITAN_TOP_GDSC>;
 
@@ -452,6 +480,52 @@
 			clock-frequency = <400000>;
 			#address-cells = <1>;
 			#size-cells = <0>;
+
+			/*
+			 * Front RGB sensor: OmniVision OV08X40, 8 MP,
+			 * 4-lane MIPI D-PHY on CSIPHY4, MCLK4 @ 19.2 MHz,
+			 * XSHUTDOWN on TLMM gpio239.
+			 *
+			 * Address: qsh_camera_ov08x_2.json (qcsensorsconfigcrd8480)
+			 * gives slave_config 16, i.e. 7-bit 0x10.  The SEE
+			 * physical-sensor config ov08x_2.pb encodes 108 (0x6C,
+			 * the 8-bit form of 0x36) instead, so if the chip-ID
+			 * read fails at 0x10 the strap on this unit is the
+			 * 0x36 alternative and `reg` has to be changed.
+			 *
+			 * Supplies: the vendor power sequence
+			 * (camf_res_qrd.bin) is BUCK_BOOST1_B_E0, LDO7_I0,
+			 * LDO4_I0, LDO2_I0 — four PMIC "I" rails plus BUCK_BOOST1
+			 * on PMIC "B".  Only the latter exists in the base DTB
+			 * (vreg_bob1_e0); mahua.dtsi declares no pmic-id "I"
+			 * regulator set at all, so avdd/dovdd/dvdd cannot be
+			 * referenced yet.  devm_regulator_bulk_get() falls back
+			 * to dummy regulators, which keeps probe() working but
+			 * leaves the sensor unpowered until PMIC "I" is
+			 * described — that is the last blocker for an actual
+			 * image, not a DT wiring error.
+			 */
+			ov08x40: camera@10 {
+				compatible = "ovti,ov08x40";
+				reg = <0x10>;
+
+				reset-gpios = <&tlmm 239 GPIO_ACTIVE_LOW>;
+
+				clocks = <&camcc CAM_CC_MCLK4_CLK>;
+				assigned-clocks = <&camcc CAM_CC_MCLK4_CLK>;
+				assigned-clock-rates = <19200000>;
+
+				pinctrl-names = "default";
+				pinctrl-0 = <&cam_mclk4_default>;
+
+				port {
+					ov08x40_out: endpoint {
+						remote-endpoint = <&csiphy4_in>;
+						data-lanes = <1 2 3 4>;
+						link-frequencies = /bits/ 64 <400000000>;
+					};
+				};
+			};
 		};
 	};
 
@@ -462,8 +536,9 @@
 		interrupts = <GIC_SPI 859 IRQ_TYPE_EDGE_RISING>;
 
 		clocks = <&camcc CAM_CC_CORE_AHB_CLK>,
+			 <&camcc CAM_CC_CPAS_AHB_CLK>,
 			 <&camcc CAM_CC_CCI_1_CLK>;
-		clock-names = "ahb", "cci";
+		clock-names = "core_ahb", "cpas_ahb", "cci";
 
 		power-domains = <&camcc CAM_CC_TITAN_TOP_GDSC>;
 
@@ -492,10 +567,14 @@
  *   cam_mclk    = gpio96..99
  *   cam_asc_mclk4 = gpio100
  * CCI0 -> 101/102, CCI1 -> 103/104; 105/106 belong to a third CCI bus that
- * Glymur does not expose (no cci@ac14000 block in _SB.CAMP).
+ * Glymur does not expose (no cci@ac14000 block in _SB.CAMP). The camera module
+ * repurposes gpio106 as a shared plain-GPIO enable line (TLMMGPIO_V2 0x6A in
+ * both the front and the aux sensor resource blobs), so it is deliberately not
+ * muxed to cci_i2c_scl here.
  *
- * The MCLK states are unreferenced until a sensor overlay claims them; they
- * are defined here so the pin functions are documented next to the PHYs.
+ * MCLK4 lives on the dedicated camera-ASC pin gpio100 and is claimed by the
+ * ov08x40 node above; the other MCLK states stay unreferenced until their
+ * sensors are wired up.
  */
 &tlmm {
 	cci0_default: cci0-default-state {

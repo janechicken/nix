@@ -379,6 +379,33 @@
       "ath12k_wifi7"
     ];
 
+    # Camera stack probe ordering. `camcc_glymur` is the GDSC + clock provider
+    # for every camera node in dt/camera-soc-overlay.dts, and the three camera
+    # drivers below all attach through dev_pm_domain_attach() -> genpd.
+    #
+    # That path is *terminal* when the provider is missing:
+    # __genpd_dev_pm_attach() falls back to driver_deferred_probe_check_state(),
+    # which with CONFIG_DRIVER_DEFERRED_PROBE_TIMEOUT = 0 returns -ETIMEDOUT
+    # (not -EPROBE_DEFER) once initcalls are done, and the device is never
+    # retried. Observed live as
+    #   i2c-qcom-cci ac15000.cci: deferred probe timeout, ignoring dependency
+    #   i2c-qcom-cci ac15000.cci: probe with driver i2c-qcom-cci failed with error -110
+    # ~1.7 ms later, with no message from the driver itself — i.e. -110 from
+    # genpd, not from cci_reset() (which would print "CCI reset timeout" and
+    # block 100 ms). `fw_devlink.sync_state=timeout` (see kernelParams above)
+    # makes it reachable: its deferred-probe-timeout work calls
+    # fw_devlink_drivers_done(), which drops the supplier links of devices that
+    # have no driver yet, so udev coldplugging i2c_qcom_cci before
+    # camcc_glymur is no longer ordered behind it.
+    #
+    # `pre:` softdeps make the ordering explicit regardless of which of the
+    # three udev modprobes runs first. Camera-only, no kernel/Mesa rebuild.
+    extraModprobeConfig = ''
+      softdep i2c_qcom_cci pre: camcc_glymur
+      softdep phy_qcom_mipi_csi2 pre: camcc_glymur
+      softdep qcom_camss pre: camcc_glymur
+    '';
+
     blacklistedKernelModules = [
       "qcom_iris"
     ];
