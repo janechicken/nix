@@ -66,23 +66,40 @@ let
   # --output-volume` would go through libpulse and bypass the cap, hence the
   # explicit `--custom-progress` path.
   #
-  # Mute cannot simply toggle `@DEFAULT_AUDIO_SINK@`: with EasyEffects running
-  # that is `easyeffects_sink`, a `support.null-audio-sink` (`node.virtual =
-  # true`, `monitor.channel-volumes = false`, `monitor.passthrough = true`)
-  # whose monitor ports — the ones EasyEffects reads and pushes on to the
-  # hardware — bypass the node's own volume and mute. Flipping that node to
-  # `[MUTED]` leaves the speaker playing at full level; measured on
-  # `ee_soe_output_level:output` with a steady tone, the level stayed at rms
-  # 3689 when `easyeffects_sink` was muted and 3822 when it was dropped to 0.01,
-  # against 3683/3825 untouched, while the real sink `alsa_output.*` stayed
-  # `mute=false`. So the mute lands on the hardware sinks instead —
-  # `media.class == "Audio/Sink"` minus `node.virtual`, i.e. the ALSA/Bluetooth
-  # nodes that own the actual playback streams — and the virtual node is mirrored
-  # so Waybar, pavucontrol and the OSD show the state. Explicit `set-mute 0|1`
-  # (never `toggle`) keeps every node in step, the target state is read from the
-  # default sink (one press always flips what the user sees), and a plain
-  # `set-mute` on the default sink remains as the fallback when no hardware sink
-  # is visible. Same reasoning as `micMuteScript` below, for the output side.
+  # Neither volume nor mute may act on `@DEFAULT_AUDIO_SINK@` alone: with
+  # EasyEffects running that is `easyeffects_sink`, a `support.null-audio-sink`
+  # (`node.virtual = true`, `monitor.channel-volumes = false`,
+  # `monitor.passthrough = true`) whose monitor ports — the ones EasyEffects
+  # reads and pushes on to the hardware — bypass the node's own volume and mute.
+  # Flipping that node to `[MUTED]` leaves the speaker playing at full level;
+  # measured on `ee_soe_output_level:output` with a steady tone, the level stayed
+  # at rms 3689 when `easyeffects_sink` was muted and 3822 when it was dropped to
+  # 0.01, against 3683/3825 untouched, while the real sink `alsa_output.*` stayed
+  # `mute=false`. The same holds for volume: a 440 Hz tone at 0.05 full scale
+  # captured on the `bluez_output.*` monitor measured rms 978 at
+  # `easyeffects_sink` volume 1.00 and 982 at 0.20 — i.e. the volume keys moved a
+  # node that has no gain at all, which is why they did nothing once audio went
+  # to the Bluetooth headset instead of the speaker.
+  #
+  # So both actions land on the hardware sinks instead — `media.class ==
+  # "Audio/Sink"` minus `node.virtual`, i.e. the ALSA/Bluetooth nodes that own
+  # the actual playback streams — and the virtual node is mirrored so Waybar,
+  # pavucontrol and the OSD show the state. For the Bluetooth node this is the
+  # real control: `bluez_output.*` volume maps onto the BlueZ transport volume
+  # (0.60 -> 76, 0.80 -> 102 of 127 on `org.bluez.MediaTransport1` `Volume`), so
+  # the headset's own A2DP volume follows.
+  #
+  # The step is taken from the sink that is actually playing (default sink output
+  # ports followed through the filter chain to the first non-virtual `Audio/Sink`)
+  # rather than from the mirrored virtual node, so a volume change made on the
+  # headset itself is honoured instead of being overwritten by the next key press.
+  # Volume steps are absolute (audible level ± 5 %, clamped to 0..1) and then
+  # applied to every hardware sink, so a speaker/headset switch never jumps to a
+  # stale level. Mute stays explicit `set-mute 0|1` (never `toggle`), its target
+  # state is read from the default sink (one press always flips what the user
+  # sees), and a plain `set-mute` on the default sink remains as the fallback when
+  # no hardware sink is visible. Same reasoning as `micMuteScript` below, for the
+  # output side.
   volumeScript = pkgs.writeShellApplication {
     name = "hypr-volume";
     runtimeInputs = [
@@ -93,33 +110,87 @@ let
     ];
     text = ''
       action="''${1:-}"
+
+      # Hardware output nodes: `Audio/Sink` minus the virtual EasyEffects node.
+      # Both volume and mute have to land here (see the comment above).
+      dump="$(pw-dump)"
+      hw="$(jq -r '
+        .[]
+        | select(.type == "PipeWire:Interface:Node")
+        | select((.info.props."media.class" // "") == "Audio/Sink")
+        | select(((.info.props."node.virtual" // false) | tostring) != "true")
+        | .id
+      ' <<<"$dump")"
+
+      ids=()
+      while read -r id; do
+        [ -n "$id" ] || continue
+        ids+=("$id")
+      done <<<"$hw"
+
+      # The hardware sink the audio is really going out of: follow the default
+      # sink's output ports through the filter chain (EasyEffects' level and
+      # spectrum nodes) until a non-virtual `Audio/Sink` is reached. Its level is
+      # the one that is audible, and it is also where a volume change made on the
+      # headset itself lands, so the step is taken from there when it exists.
+      active_sink() {
+        local dflt
+        dflt="$(wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | awk 'NR == 1 { print $2 }' | tr -d ,)"
+        [ -n "$dflt" ] || return 0
+        jq -r --argjson start "$dflt" '
+          def active($doc; $start):
+            ([$doc[] | select(.type == "PipeWire:Interface:Node") | {(.id | tostring): .}] | add) as $nodes
+            | (reduce ($doc[] | select(.type == "PipeWire:Interface:Link")) as $l ({};
+                .[($l.info["output-node-id"] | tostring)] += [$l.info["input-node-id"]]
+              )) as $adj
+            | { queue: (($adj[$start | tostring]) // []),
+                seen: (($adj[$start | tostring]) // []),
+                found: null }
+            | until(
+                (.queue | length) == 0 or .found != null;
+                . as $s
+                | $s.queue[0] as $n
+                | ($nodes[$n | tostring]) as $nd
+                | if $nd != null
+                    and ($nd.info.props["media.class"] // "") == "Audio/Sink"
+                    and ((($nd.info.props["node.virtual"] // false) | tostring) != "true")
+                  then .found = $n
+                  else (($adj[$n | tostring]) // []) as $next
+                    | .queue = ($s.queue[1:] + [$next[] | select(. as $x | ($s.seen | index($x)) | not)])
+                    | .seen = ($s.seen + $next)
+                  end)
+            | .found // empty;
+          active(.; $start)
+        ' <<<"$dump"
+      }
+
       case "$action" in
-        up)
-          wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+
-          ;;
-        down)
-          wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-
+        up|down)
+          # Step from the audible level, then push that absolute level to every
+          # hardware sink. `-l 1` keeps the 100 % cap.
+          ref_id="$(active_sink)"
+          if [ -n "$ref_id" ]; then
+            ref="$(wpctl get-volume "$ref_id" | awk '{ print $2 }')"
+          else
+            ref="$(wpctl get-volume @DEFAULT_AUDIO_SINK@ | awk '{ print $2 }')"
+          fi
+          if [ "$action" = up ]; then
+            target="$(awk -v r="$ref" 'BEGIN { t = r + 0.05; if (t > 1) t = 1; printf "%.2f", t }')"
+          else
+            target="$(awk -v r="$ref" 'BEGIN { t = r - 0.05; if (t < 0) t = 0; printf "%.2f", t }')"
+          fi
+
+          for id in "''${ids[@]}"; do
+            # A sink can vanish between `pw-dump` and here (headset powering
+            # off, PipeWire restart): the remaining sinks still get the level.
+            wpctl set-volume -l 1 "$id" "$target" || :
+          done
+          # Mirror on the default sink (the virtual node when EasyEffects is
+          # running, the hardware sink itself otherwise) so Waybar, SwayOSD and
+          # pavucontrol show the level that is actually playing.
+          wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ "$target" || :
           ;;
         mute)
-          dump="$(pw-dump)"
-
-          # Hardware output nodes: `Audio/Sink` minus the virtual EasyEffects
-          # node. Every one of them is muted, so a headset or HDMI sink cannot
-          # stay live behind the one that is actually routed.
-          hw="$(jq -r '
-            .[]
-            | select(.type == "PipeWire:Interface:Node")
-            | select((.info.props."media.class" // "") == "Audio/Sink")
-            | select(((.info.props."node.virtual" // false) | tostring) != "true")
-            | .id
-          ' <<<"$dump")"
-
-          ids=()
-          while read -r id; do
-            [ -n "$id" ] || continue
-            ids+=("$id")
-          done <<<"$hw"
-
           # The default sink carries the state the user sees (OSD, Waybar), so
           # it decides the direction: muted now means unmute, else mute.
           if wpctl get-volume @DEFAULT_AUDIO_SINK@ | grep -q '\[MUTED\]'; then
@@ -132,11 +203,12 @@ let
             # PipeWire restarting or no output device at all: plain default.
             wpctl set-mute @DEFAULT_AUDIO_SINK@ "$state"
           else
+            # Every hardware sink is muted, so a headset or HDMI sink cannot
+            # stay live behind the one that is actually routed.
             for id in "''${ids[@]}"; do
-              wpctl set-mute "$id" "$state"
+              wpctl set-mute "$id" "$state" || :
             done
-            # Mirror on the default sink (the virtual node when EasyEffects is
-            # running, the hardware sink itself otherwise) for UI consistency.
+            # Mirror on the default sink for UI consistency.
             wpctl set-mute @DEFAULT_AUDIO_SINK@ "$state"
           fi
           ;;
