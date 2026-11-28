@@ -2239,6 +2239,21 @@ let
       size = { 860, 560 },
     })
 
+    -- cue (frameless transparent AI overlay): float, pin across workspaces,
+    -- drop compositor border/shadow/blur so the transparent surface is not
+    -- framed, and exclude it from portal/screencopy screen shares.
+    -- Its hyprbars titlebar is suppressed in the plugin block below.
+    hl.window_rule({
+      name = "cue-overlay",
+      match = { class = "^(cue|Cue)$" },
+      float = true,
+      pin = true,
+      border_size = 0,
+      no_shadow = true,
+      no_blur = true,
+      no_screen_share = true,
+    })
+
     -----------------------------
     ---- TITLEBARS (hyprbars) ----
     -----------------------------
@@ -2281,6 +2296,11 @@ let
       hl.window_rule({
         name = "hyprbars-satty",
         match = { class = "^(com\\.gabm\\.satty)$" },
+        ["hyprbars:no_bar"] = true,
+      })
+      hl.window_rule({
+        name = "hyprbars-cue",
+        match = { class = "^(cue|Cue)$" },
         ["hyprbars:no_bar"] = true,
       })
       hl.window_rule({
