@@ -124,6 +124,34 @@
     # rule above means it simply never idles while usb6/usb7 have a consumer.
     ACTION=="add|bind", SUBSYSTEM=="platform", KERNEL=="88e1000.phy|fa3000.phy|fa5000.phy|fd5000.phy|fde000.phy", ATTR{power/control}="auto"
 
+    # ── Runtime PM pin: SoundWire master + WSA884x speaker amps ───────────
+    # Symptom without it: after PipeWire's 5 s ALSA idle suspend the speaker
+    # sink is dead for the rest of the boot and every playback fails with
+    #   qcom-soundwire 6c80000.soundwire: swrm_wait_for_wr_fifo_avail err write overflow
+    #   wsa884x-codec sdw:1:0:0217:0204:00:0: ASoC error (-61): at
+    #     snd_soc_pcm_component_pm_runtime_get() on sdw:1:0:0217:0204:00:0
+    #   MultiMedia1 Playback: ASoC error (-61) ... (-ENODATA)
+    # The amp is UNATTACHED: its runtime_resume() writes into the SoundWire
+    # write FIFO while the master is still resuming, the FIFO reports the
+    # overflow, enumeration never completes, and every later PCM open fails.
+    #
+    # So both ends of the bus stay runtime-PM-active. This does NOT undo the
+    # idle power win: what saves ~0.7-1.1 W is the *PCM/q6apm graph* being
+    # torn down 5 s after silence (`51-mahua-audio` keeps PipeWire's default
+    # suspend timeout), which is independent of these two devices.
+    #
+    # `power/autosuspend_delay_ms = -1` is the load-bearing write: with
+    # `use_autosuspend` set, `update_autosuspend()` (drivers/base/power/
+    # runtime.c) bumps the usage count so the device can never runtime-suspend
+    # *and* calls `rpm_resume()`, which also rescues one that suspended before
+    # udev got here. `power/control = "on"` (`pm_runtime_forbid()`) is the
+    # belt-and-braces equivalent. `bind` is matched too so a driver rebind
+    # re-applies the pin.
+    ACTION=="add|bind", SUBSYSTEM=="platform", DRIVER=="qcom-soundwire", KERNEL=="6c80000.soundwire", ATTR{power/autosuspend_delay_ms}="-1", ATTR{power/control}="on"
+    # Matched on DRIVER, not KERNEL: the slave names (`sdw:<bus>:0:0217:0204:00:<n>`)
+    # depend on enumeration order, `wsa884x-codec` is the driver binding both amps.
+    ACTION=="add|bind", SUBSYSTEM=="soundwire", DRIVER=="wsa884x-codec", ATTR{power/autosuspend_delay_ms}="-1", ATTR{power/control}="on"
+
     # NOT covered on purpose:
     # - NVMe 0005:01:00.0: nvme_dev_pm_ops has no .runtime_suspend/.runtime_resume
     #   (drivers/nvme/host/pci.c), and pci_pm_runtime_suspend() falls through to
