@@ -73,8 +73,13 @@ in
     pkgs.ida-pro
   ];
 
-  # Provider registration consumed through REA_IDA_MCP_CONFIG.
-  xdg.configFile."rea/ida-mcp.json".text = builtins.toJSON idaMcpRegistration;
+  # Provider registration consumed through REA_IDA_MCP_CONFIG. `force` so the
+  # declarative symlink replaces any hand-edited regular file left behind by
+  # earlier workarounds (e.g. a manually exported PYTHONPATH).
+  xdg.configFile."rea/ida-mcp.json" = {
+    text = builtins.toJSON idaMcpRegistration;
+    force = true;
+  };
 
   # The desktop entry from pkgs.ida-pro carries `Icon=ida-pro`; the icon
   # itself lives next to the out-of-band install, so link it into the hicolor

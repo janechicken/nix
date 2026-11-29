@@ -2,6 +2,7 @@
   lib,
   python3,
   fetchFromGitHub,
+  makeWrapper,
   idapro,
   tomli-w,
 }:
@@ -34,8 +35,42 @@ python3.pkgs.buildPythonApplication {
   ];
   build-system = [ python3.pkgs.setuptools ];
 
-  # idalib-mcp spawns `sys.executable -m ida_pro_mcp.idalib_server` workers, so
-  # the wrapper interpreter must be the one that has idapro installed.
+  nativeBuildInputs = [ makeWrapper ];
+
+  # Every tool result is serialized and rejected when it exceeds
+  # OUTPUT_LIMIT_MAX_CHARS (50 KB upstream), which is far too small for the
+  # bulk listings REA's provider pages through (`list_strings`,
+  # `find_regex`, xref dumps): hitting it is a fatal MCP error, not a partial
+  # answer. Raise the default to 10 MB and keep it operator-tunable.
+  postPatch = ''
+    substituteInPlace src/ida_pro_mcp/ida_mcp/rpc.py \
+      --replace-fail \
+        'OUTPUT_LIMIT_MAX_CHARS = 50000' \
+        'OUTPUT_LIMIT_MAX_CHARS = int(os.environ.get("IDA_MCP_OUTPUT_LIMIT_MAX_CHARS", "10485760"))'
+  '';
+
+  # idalib-mcp spawns one worker per database as
+  # `sys.executable -m ida_pro_mcp.idalib_server`. nixpkgs' entry-point
+  # wrapper injects the package's site-packages only into the *parent*
+  # process (site.addsitedir in the script preamble), so the child — a bare
+  # python3 with no entry script — starts with an empty sys.path and cannot
+  # import ida_pro_mcp, idapro or tomli_w. Export PYTHONPATH so the whole
+  # process tree inherits it; `$out` (rather than a self-reference) supplies
+  # this package's own site-packages.
+  postFixup =
+    let
+      pythonPath = python3.pkgs.makePythonPath [
+        idapro
+        tomli-w
+      ];
+    in
+    ''
+      for prog in idalib-mcp ida-pro-mcp ida-mcp-test ida-mcp-trace-dump; do
+        wrapProgram $out/bin/$prog \
+          --prefix PYTHONPATH : "$out/${python3.sitePackages}:${pythonPath}"
+      done
+    '';
+
   # ida_mcp itself imports idaapi and cannot be imported outside IDA, so only
   # the entry-point modules are checked here.
   pythonImportsCheck = [
