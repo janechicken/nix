@@ -100,6 +100,33 @@ let
     '';
   };
 
+  # `t3code://` URL handler.
+  #
+  # Upstream ships no handler at all: `pkgs/t3code`'s `t3code.desktop` has no
+  # `MimeType=`, so the scheme is registered nowhere. The app papers over that at
+  # run time by writing `~/.local/share/applications/com.t3tools.T3Code.desktop`
+  # itself, with `Exec=<store>/libexec/electron/electron %U` — bare Electron with
+  # no app dir, so a URL can never actually be opened — and it never runs
+  # `update-desktop-database` on that directory. With no `mimeinfo.cache` there,
+  # GLib's `g_app_info_get_all_for_type ("x-scheme-handler/t3code")` comes back
+  # empty and `xdg-desktop-portal-gtk` shows "No Apps available".
+  #
+  # This item goes into `home.packages` instead: `xdg.mime`'s
+  # `home.extraProfileCommands` runs `update-desktop-database` on the profile's
+  # `share/applications`, so `mimeinfo.cache` always lists the scheme and both
+  # GLib and the portal see a real handler. `Exec` is the pure-client wrapper, so
+  # the URL reaches the app with its app dir and the backend from `t3code.service`
+  # instead of a stray second Electron process.
+  t3codeUrlHandler = pkgs.makeDesktopItem {
+    name = "t3code-url-handler";
+    desktopName = "T3 Code (Beta)";
+    exec = "t3code-desktop %U";
+    icon = "t3code";
+    mimeTypes = [ "x-scheme-handler/t3code" ];
+    noDisplay = true;
+    startupWMClass = "t3code";
+  };
+
   # One package, so `t3code-desktop` in PATH (and therefore the desktop entry's
   # `Exec=t3code-desktop %U`) is always the pure-client wrapper. Two separate
   # home-manager packages would instead collide on `bin/t3code-desktop`, and the
@@ -142,7 +169,39 @@ in
   # so both hosts get it straight from `cache.nixos.org` (2026.10.7, above
   # upstream's 2026.10.3 minimum): a download, not a build.
   # ===========================================================================
-  home.packages = [ t3codeWithDesktopClient ];
+  home.packages = [
+    t3codeWithDesktopClient
+    t3codeUrlHandler
+  ];
+
+  # ===========================================================================
+  # `x-scheme-handler/t3code` default + removal of upstream's broken handler.
+  #
+  # `~/.config/mimeapps.list` stays a plain, user-writable file: no
+  # `xdg.mimeApps` (that would symlink a read-only store file into place) and no
+  # `xdg.mimeApps.defaultApplications` (the browser defaults differ per machine
+  # and must stay editable from the desktop's own chooser).
+  #
+  # `xdg-mime default` rewrites exactly the one matching line inside
+  # `[Default Applications]` and copies every other line through unchanged —
+  # `x-scheme-handler/discord=` and all browser defaults survive byte for byte —
+  # and it creates the file when it is missing, so a fresh account is covered.
+  # Without this, the stale `com.t3tools.T3Code.desktop` (bare Electron) stays
+  # the default and `xdg-open t3code://...` silently opens nothing.
+  # ===========================================================================
+  home.activation.t3codeUrlHandler = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    # Upstream re-writes this on every app start. It can never open a URL, and
+    # once the scheme is defaulted to the handler above it is dead weight, so
+    # drop it to keep `xdg-open`, `gio mime` and the portal down to one entry.
+    run rm -f ${lib.escapeShellArg "${config.home.homeDirectory}/.local/share/applications/com.t3tools.T3Code.desktop"}
+
+    mimeapps=${lib.escapeShellArg "${config.home.homeDirectory}/.config/mimeapps.list"}
+    if [ ! -e "$mimeapps" ] || [ -w "$mimeapps" ]; then
+      run ${pkgs.xdg-utils}/bin/xdg-mime default t3code-url-handler.desktop x-scheme-handler/t3code
+    else
+      warnEcho "t3code: $mimeapps is not writable, leaving x-scheme-handler/t3code unset"
+    fi
+  '';
 
   # Headless T3 Code server, the only owner of `~/.t3`. Starts with the user
   # manager (`default.target`), so it is up on a plain TTY login with no
