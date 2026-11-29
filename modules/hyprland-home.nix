@@ -2431,6 +2431,19 @@ let
     hl.bind("CONTROL + Print", hl.dsp.exec_cmd("${screenshotScript}/bin/hypr-screenshot region"), { description = "screenshot selection" })
     hl.bind("SHIFT + Print", hl.dsp.exec_cmd("${screenshotScript}/bin/hypr-screenshot monitor-edit"), { description = "screenshot monitor in satty" })
 
+    -- cue overlay control (global, no mainMod): CTRL+Return asks the overlay
+    -- for an assist suggestion, CTRL+backslash shows/hides it.
+    hl.bind(
+      "CONTROL + Return",
+      hl.dsp.exec_cmd("/home/jane/Projects/cue-0.2.2-win/dist/linux-arm64-unpacked/cue-ctl assist"),
+      { description = "cue: assist" }
+    )
+    hl.bind(
+      "CONTROL + backslash",
+      hl.dsp.exec_cmd("/home/jane/Projects/cue-0.2.2-win/dist/linux-arm64-unpacked/cue-ctl toggle"),
+      { description = "cue: show/hide overlay" }
+    )
+
     ----------------------
     ---- WINDOW RULES ----
     ----------------------
