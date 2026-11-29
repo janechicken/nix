@@ -111,18 +111,33 @@
     # controllers, and never a600000.usb.
     ACTION=="add|bind", SUBSYSTEM=="platform", DRIVER=="xhci-hcd", KERNEL=="xhci-hcd.*.auto", KERNELS=="a000000.usb|a200000.usb|a400000.usb|a800000.usb", ATTR{power/control}="auto"
 
-    # QMP USB3 PHYs of those four controllers: 88e1000 (a000000),
-    # fa3000 + fa5000 (a400000), fde000 (a800000). phy_power_on() holds a
-    # runtime-PM reference while a consumer uses the PHY (drivers/phy/phy-core.c),
-    # so an in-use PHY can never suspend. The M31 eUSB2 PHYs
-    # (88e0000/fa0000/fa1000/fa2000/fdd000) are intentionally absent:
-    # qcom-m31eusb2-phy implements no runtime PM at all (power/runtime_enabled
-    # reads "disabled", runtime_status "unsupported"), so "auto" is a no-op.
-    # fd5000.phy (a600000.usb, the YubiKey port) is listed even though its
-    # controller is NOT: the PHY alone stays at control=on forever otherwise
-    # (it is a QMP combo PHY with real runtime PM), and the phy-core reference
-    # rule above means it simply never idles while usb6/usb7 have a consumer.
-    ACTION=="add|bind", SUBSYSTEM=="platform", KERNEL=="88e1000.phy|fa3000.phy|fa5000.phy|fd5000.phy|fde000.phy", ATTR{power/control}="auto"
+    # NOT covered on purpose: the QMP combo PHYs (88e1000 on a000000,
+    # fa3000 + fa5000 on a400000, fde000 on a800000, fd5000 on a600000) must
+    # stay at pm_runtime_forbid()'s default power/control="on" even though
+    # their controllers autosuspend. qmp_combo_runtime_suspend() disables the
+    # PHY clocks without checking qmp->init_count, so a PHY that runtime-
+    # suspends underneath an initialised instance comes back half-off:
+    # pmic_glink_altmode_worker -> qmp_combo_typec_{switch,mux}_set() re-inits
+    # it *without* taking a runtime-PM reference, and qmp_combo_com_init() then
+    # fails with
+    #   gcc_usb3_*_phy_com_aux_clk status stuck at 'off'  (-EBUSY -> phy init failed --> -110)
+    # which kills the xHCI probe
+    #   xhci-hcd.N.auto: Host halt failed, -110 / can't setup: -110
+    #   xhci-hcd.N.auto: probe with driver xhci-hcd failed with error -110
+    # and leaves xhci_plat_probe()'s `hcd` NULL. The next controller idle then
+    # dereferences it in
+    #   dwc3_qcom_suspend() -> dwc3_qcom_read_usb2_speed()   hcd->self.root_hub (+0x58)
+    #   Unable to handle kernel NULL pointer dereference at virtual address ...0058
+    # from pm_runtime_work, wedging the glue device in RPM_SUSPENDING forever
+    # (power/runtime_status reads "suspending") and taking the port with it.
+    # The pin costs no power: the controllers still runtime-suspend
+    # (dwc3_qcom_suspend() gates their clocks + interconnect paths) and
+    # dwc3_suspend_common() calls phy_exit() on the idle PHY, so the PHY is
+    # powered down whenever the controller is.
+    # The M31 eUSB2 PHYs (88e0000/fa0000/fa1000/fa2000/fdd000) are absent for a
+    # different reason: qcom-m31eusb2-phy implements no runtime PM at all
+    # (power/runtime_enabled reads "disabled", runtime_status "unsupported"),
+    # so "auto" there would be a no-op that only makes power/control lie.
 
     # ── Runtime PM pin: SoundWire master + WSA884x speaker amps ───────────
     # Symptom without it: after PipeWire's 5 s ALSA idle suspend the speaker
