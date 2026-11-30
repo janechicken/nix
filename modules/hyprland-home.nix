@@ -2521,6 +2521,11 @@ let
       no_shadow = true,
       no_blur = true,
       no_screen_share = true,
+      -- Keep cue from grabbing keyboard focus: hover/follow_mouse must not focus
+      -- it (click-to-focus still works) and it must not steal focus on
+      -- launch/unhide.
+      no_follow_mouse = true,
+      no_initial_focus = true,
     })
 
     -----------------------------
