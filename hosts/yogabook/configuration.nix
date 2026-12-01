@@ -682,6 +682,132 @@
     '';
   };
 
+  # ── Camera rail power: Option A, zero kernel rebuild ────────────────────
+  # The OV08X40's three rails are LDO7 / LDO4 / LDO2 of the "Leica #0" camera
+  # companion PMIC, a PM8010 on \_SB.I2C6 = QUP_0_SE_5 (b94000.i2c) at i2c
+  # address 0x08 (live: REVID 0x51 primary / 0x41 secondary).  Its register
+  # map is the PM8008 one — drivers/mfd/qcom-pm8008.c: 16-bit big-endian
+  # register addresses, 8-bit values, per-LDO base 0x4100 (LDO2) / 0x4300
+  # (LDO4) / 0x4600 (LDO7), the set point at base+0x40 as a *little-endian
+  # 16-bit millivolt* number (pm8008_regulator_set_voltage_sel(),
+  # regmap_bulk_write of 2 bytes) and the enable bit BIT(7) at base+0x46.
+  #
+  # 7.4-rc3's qcom-pm8008 driver only binds `qcom,pm8008`, which needs IRQs the
+  # PM8010 has no wiring for here, and mahua.dtsi describes no pmic-id "I"
+  # regulator set at all — so avdd/dovdd/dvdd still fall back to the sensor
+  # driver's dummy regulators.  Instead of patching qcom-pm8008.c (kernel
+  # rebuild) the rails are programmed from userspace, which is enough to prove
+  # live probe + streaming.  The proper fix is still a DT regulator set for
+  # PMIC "I" (optionally with qcom-pm8008.c taught about IRQ-less PM8010).
+  #
+  # Register writes, spelled out (reg 0x4640 <- 0xf0 0x0a = LE16 0x0AF0 =
+  # 2800 mV, 0x4340 <- 0x08 0x07 = 1800 mV, 0x4140 <- 0x50 0x04 = 1104 mV):
+  #
+  #   i2ctransfer -y -f $bus w4@0x08 0x46 0x40 0xf0 0x0a   # LDO7 avdd
+  #   i2ctransfer -y -f $bus w4@0x08 0x43 0x40 0x08 0x07   # LDO4 dovdd
+  #   i2ctransfer -y -f $bus w4@0x08 0x41 0x40 0x50 0x04   # LDO2 dvdd
+  #   i2ctransfer -y -f $bus w2@0x08 0x46 0x46 r1            # LDO7 EN read
+  #   i2ctransfer -y -f $bus w3@0x08 0x46 0x46 <cur|0x80>    # LDO7 EN write
+  #   ... and the same pair for 0x43 (dovdd) and 0x41 (dvdd).
+  #
+  # The bus number is *not* hardcoded: it is allocated in probe order (it is
+  # i2c-9 on the current boot) and is resolved from the platform device.
+  # The shared active-high camera power enable, TLMM GPIO 106, is already
+  # asserted before this runs by the `cam-pmic-en-hog` in
+  # dt/camera-soc-overlay.dts, so 0x08 answers as soon as the bus exists.
+  #
+  # Wanted by suspend.target as well, which is not the suspend *entry*: on
+  # systemd 262 `suspend.target` carries `Requires=systemd-suspend.service` +
+  # `After=systemd-suspend.service`, so it is only reached once the machine has
+  # resumed.  With `RemainAfterExit = false` the unit therefore re-asserts the
+  # three rails after every sleep, which is what the sensor needs if the PMIC
+  # loses them across s2idle.
+  systemd.services.mahua-camera-pmic = {
+    description = "Power the PM8010 camera companion PMIC and (re)bind ov08x40";
+    wantedBy = [
+      "multi-user.target"
+      "suspend.target"
+    ];
+    after = [
+      "systemd-udev-settle.service"
+      "suspend.target"
+    ];
+    wants = [ "systemd-udev-settle.service" ];
+    path = [
+      pkgs.kmod
+      pkgs.i2c-tools
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = false;
+    };
+    script = ''
+      # CONFIG_I2C_CHARDEV=y in this kernel, so this is a no-op that documents
+      # the dependency on /dev/i2c-* existing.
+      modprobe i2c-dev
+
+      bus=
+      for d in /sys/bus/platform/devices/b94000.i2c/i2c-*; do
+        [ -e "$d/name" ] || continue
+        bus=''${d##*/i2c-}
+        break
+      done
+      if [ -z "$bus" ]; then
+        echo "mahua-camera-pmic: no i2c bus under b94000.i2c" >&2
+        exit 1
+      fi
+      echo "mahua-camera-pmic: PM8010 at 0x08 on i2c-$bus"
+
+      # Voltage set points: 16-bit big-endian register address, two payload
+      # bytes = little-endian millivolts.  `-y` skips the interactive prompt,
+      # `-f` skips the "address already in use" check; if the PM8010 NACKs,
+      # `set -e` fails the unit so the error shows up in the journal.
+      i2ctransfer -y -f "$bus" w4@0x08 0x46 0x40 0xf0 0x0a # LDO7 avdd  2800 mV
+      i2ctransfer -y -f "$bus" w4@0x08 0x43 0x40 0x08 0x07 # LDO4 dovdd 1800 mV
+      i2ctransfer -y -f "$bus" w4@0x08 0x41 0x40 0x50 0x04 # LDO2 dvdd  1104 mV
+
+      # Enable = BIT(7) of base+0x46.  Read-modify-write rather than a plain
+      # 0x80 write so the other bits of that register survive.
+      enable_ldo() {
+        hi=$1
+        name=$2
+        cur=$(i2ctransfer -y -f "$bus" w2@0x08 "$hi" 0x46 r1)
+        new=$(printf '0x%02x' $(( cur | 0x80 )))
+        i2ctransfer -y -f "$bus" w3@0x08 "$hi" 0x46 "$new"
+        echo "mahua-camera-pmic: $name enable reg 0x''${hi}46: $cur -> $new"
+      }
+
+      enable_ldo 0x46 avdd
+      enable_ldo 0x43 dovdd
+      enable_ldo 0x41 dvdd
+
+      # Readback for the journal: LE16 millivolts at base+0x40.
+      for ldo in 0x46:avdd 0x43:dovdd 0x41:dvdd; do
+        hi=''${ldo%%:*}
+        name=''${ldo##*:}
+        echo "mahua-camera-pmic: $name VSET @0x''${hi}40 = $(i2ctransfer -y -f "$bus" w2@0x08 "$hi" 0x40 r2)"
+      done
+
+      # The sensor node is now at 0x36 (see dt/camera-soc-overlay.dts), so the
+      # i2c client is called "<bus>-0036".  If it probed before this unit ran
+      # — i.e. the chip-ID read failed because the rails were still down — the
+      # device has no driver symlink and is simply re-bound now that power is
+      # up.  The bind file wants the *device name*, not its sysfs path.
+      modprobe ov08x40 || true
+      for dir in /sys/bus/platform/devices/ac15000.cci/i2c-*; do
+        for dev in "$dir"/*-0036; do
+          [ -e "$dev" ] || continue
+          if [ -e "$dev/driver" ]; then
+            echo "mahua-camera-pmic: $(basename "$dev") already bound"
+            continue
+          fi
+          echo "mahua-camera-pmic: rebinding $(basename "$dev")"
+          echo "$(basename "$dev")" > /sys/bus/i2c/drivers/ov08x40/bind || true
+        done
+      done
+    '';
+  };
+
   # ── s2idle sleep quirks: unbind before suspend, rebind after resume ─────
   # Two devices break s2idle resume on 83QR:
   #   * ath12k_wifi7_pci (WCN7850 Wi-Fi) hangs in its `suspend_late` MHI

@@ -56,6 +56,14 @@
  *     gated by the camera top GDSC.
  *
  *   Live-boot findings that drove this revision (journal, 7.4-rc3):
+ *   Camera power (live, b94000.i2c bus, address 0x08): the PM8010 answers
+ *     with REVID 0x51 (primary) / 0x41 (secondary), i.e. it is real hardware
+ *     behind \_SB.PML0 and is the LDO7/LDO4/LDO2 rail set the vendor front
+ *     sensor power sequence (camf_res_qrd.bin: BUCK_BOOST1_B_E0 -> LDO7_I0 ->
+ *     LDO4_I0 -> LDO2_I0) votes for.  With GPIO 106 driven high and those
+ *     three LDOs up, an OV08X40 chip-ID read at 0x10 returns a clean -ENXIO
+ *     (NACK) while 0x36 ACKs, which is the strap this board has.
+ *
  *     i2c-qcom-cci ac15000.cci / ac16000.cci: "probe with driver
  *       i2c-qcom-cci failed with error -110" ~1.7 ms after
  *       "deferred probe timeout, ignoring dependency", with *no* message from
@@ -115,7 +123,20 @@
  *     cam_cc_cpas_ahb_clk; TLMMGPIO 0xEF (239) toggled as the reset line.
  *   qcsensorsconfigcrd8480/qsh_camera_ov08x_2.json — i2c (bus_type 0),
  *     400 kHz, 16-bit register addresses, slave_config 16 == 7-bit 0x10,
- *     DRI on TLMM gpio113.
+ *     DRI on TLMM gpio113.  That 0x10 is *wrong for this unit*: the SEE
+ *     physical-sensor config ov08x_2.pb encodes 0x6C (7-bit 0x36) and live
+ *     probe agrees — see the sensor node below.
+ *
+ *   _SB.PML0 (QCOM0FC6) — "Leica #0" camera companion PMIC, PM8010,
+ *     i2c address 0x08 on \_SB.I2C6 = QUP_0_SE_5 (0xb94000.i2c).  Register
+ *     map is the PM8008 one (mfd/qcom-pm8008.c: 16-bit reg, 8-bit value,
+ *     base 0x4100/0x4300/0x4600 for LDO2/4/7, VSET as a little-endian
+ *     16-bit millivolt value at base+0x40, enable bit BIT(7) at base+0x46),
+ *     but 7.4-rc3 only binds `qcom,pm8008` and that driver demands IRQs, so
+ *     the rails are programmed from userspace instead (Option A, see the
+ *     mahua-camera-pmic unit in configuration.nix).  The shared
+ *     active-high camera power enable is TLMM GPIO 106 (TLMMGPIO_V2 0x6A in
+ *     both camf_res_qrd.bin and cami_res_qrd.bin) and is hogged high below.
  */
 
 /dts-v1/;
@@ -486,12 +507,14 @@
 			 * 4-lane MIPI D-PHY on CSIPHY4, MCLK4 @ 19.2 MHz,
 			 * XSHUTDOWN on TLMM gpio239.
 			 *
-			 * Address: qsh_camera_ov08x_2.json (qcsensorsconfigcrd8480)
-			 * gives slave_config 16, i.e. 7-bit 0x10.  The SEE
-			 * physical-sensor config ov08x_2.pb encodes 108 (0x6C,
-			 * the 8-bit form of 0x36) instead, so if the chip-ID
-			 * read fails at 0x10 the strap on this unit is the
-			 * 0x36 alternative and `reg` has to be changed.
+			 * Address: 0x36, not the 0x10 of
+			 * qsh_camera_ov08x_2.json (qcsensorsconfigcrd8480,
+			 * slave_config 16).  The SEE physical-sensor config
+			 * ov08x_2.pb encodes 108 (0x6C, the 8-bit form of 0x36)
+			 * and that is the strap this unit has: with the PM8010
+			 * companion PMIC powered (see the cam-pmic-en-hog below
+			 * and the mahua-camera-pmic unit) a chip-ID read at
+			 * 0x10 returns -ENXIO (clean NACK) while 0x36 ACKs.
 			 *
 			 * Supplies: the vendor power sequence
 			 * (camf_res_qrd.bin) is BUCK_BOOST1_B_E0, LDO7_I0,
@@ -500,14 +523,16 @@
 			 * (vreg_bob1_e0); mahua.dtsi declares no pmic-id "I"
 			 * regulator set at all, so avdd/dovdd/dvdd cannot be
 			 * referenced yet.  devm_regulator_bulk_get() falls back
-			 * to dummy regulators, which keeps probe() working but
-			 * leaves the sensor unpowered until PMIC "I" is
-			 * described — that is the last blocker for an actual
-			 * image, not a DT wiring error.
+			 * to dummy regulators, which keeps probe() working; the
+			 * three rails are instead brought up out of band by
+			 * `mahua-camera-pmic` (i2ctransfer on the PM8010 at
+			 * b94000.i2c 0x08), which is the zero-kernel-rebuild
+			 * path.  Describing PMIC "I" as a real regulator set
+			 * stays the clean long-term fix.
 			 */
-			ov08x40: camera@10 {
+			ov08x40: camera@36 {
 				compatible = "ovti,ov08x40";
-				reg = <0x10>;
+				reg = <0x36>;
 
 				reset-gpios = <&tlmm 239 GPIO_ACTIVE_LOW>;
 
@@ -577,6 +602,22 @@
  * sensors are wired up.
  */
 &tlmm {
+	/* Shared camera power enable for both sensor slots (TLMMGPIO_V2 0x6A
+	 * in camf_res_qrd.bin and cami_res_qrd.bin): active high, and the
+	 * gate the PM8010 companion PMIC (b94000.i2c 0x08) sits behind.  A hog
+	 * rather than a consumer property because nothing in the DT owns it —
+	 * it must be asserted before the mahua-camera-pmic unit can talk to
+	 * 0x08 at all.  gpio106 is unused by the base DTB (gpio-ranges covers
+	 * 0..248; no consumer and no pinmux state references it) and is
+	 * deliberately *not* muxed to cci_i2c_scl here.
+	 */
+	cam-pmic-en-hog {
+		gpio-hog;
+		gpios = <106 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "cam-pmic-en";
+	};
+
 	cci0_default: cci0-default-state {
 		cci0-sda-pins {
 			pins = "gpio101";
