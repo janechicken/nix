@@ -69,7 +69,7 @@ in
 
     settings = {
       defaultProvider = "crowllm";
-      defaultModel = "deepseek-v4.1-flash";
+      defaultModel = "deepseek-v4.1-flash-1017-thinking";
       hideThinkingBlock = true;
       compaction = {
         enabled = true;
