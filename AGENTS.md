@@ -14,17 +14,15 @@ Shared modules via `hosts/<name>/configuration.nix` (system) + `home.nix` (user)
 ## Build & Verify
 
 ```bash
-# Dry-run system build
-nh os build .
-
-# Dry-run home-manager build
-nh home build .
+# Build & switch system / home-manager
+nh os switch .
+nh home switch .
 
 # Evaluate without building
 nix eval .#nixosConfigurations.<host>.config.system.build.toplevel
 ```
 
-No switching — leave `nh os switch` / `nh home switch` to user. No test framework exists; build verification is the only check.
+No test framework exists; build/switch verification is the check.
 
 `yogabook` is `aarch64-linux`: `nix eval` works from any machine, while `nh os build` / `nh home build` should run on the laptop itself (or via `binfmt` / remote builder).
 
@@ -80,6 +78,5 @@ All proprietary Lenovo 83QR blobs are **tracked in this repo** under `hosts/yoga
 
 - No `nix-env` for system packages
 - No committing unencrypted secrets or age keys (the tracked `hosts/yogabook/firmware/` blobs are the only sanctioned exception)
-- No `nh os switch .` / `nh home switch .` — build only
 - No hardcoded `/home/jane` paths
 - No `apt`/`pip`/`npm` for system packages (use `nix-shell -p <pkg>` instead)
