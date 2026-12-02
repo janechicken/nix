@@ -27,9 +27,7 @@
       yaml-language-server
       lldb
       vscode-langservers-extracted
-      glow
       marksman
-      mdpls
     ];
     themes = {
       autumn-dark-custom =
@@ -255,16 +253,6 @@
       language-server.marksman = {
         command = "marksman";
       };
-      language-server.mdpls = {
-        command = "mdpls";
-        config = {
-          "markdown.preview.auto" = true;
-          "markdown.preview.browser" = [
-            "firefox"
-            "--new-window"
-          ];
-        };
-      };
       language = [
         {
           name = "nix";
@@ -328,7 +316,7 @@
         }
         {
           name = "markdown";
-          language-servers = [ "marksman" "mdpls" ];
+          language-servers = [ "marksman" ];
         }
       ];
     };
