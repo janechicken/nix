@@ -753,15 +753,22 @@
         break
       done
       if [ -z "$bus" ]; then
-        echo "mahua-camera-pmic: no i2c bus under b94000.i2c" >&2
-        exit 1
+        echo "mahua-camera-pmic: no i2c bus under b94000.i2c (older DTB?); skipping"
+        exit 0
       fi
       echo "mahua-camera-pmic: PM8010 at 0x08 on i2c-$bus"
 
+      # Probe REVID before writing: when switching live from a pre-hog DTB
+      # (before cam-pmic-en-hog holds GPIO 106 high) 0x08 can NACK; skip
+      # cleanly instead of failing `nh os switch`.
+      if ! i2ctransfer -y -f "$bus" w2@0x08 0x01 0x04 r2 >/dev/null 2>&1; then
+        echo "mahua-camera-pmic: PM8010 at 0x08 not responding on i2c-$bus (reboot into new DTB?); skipping"
+        exit 0
+      fi
+
       # Voltage set points: 16-bit big-endian register address, two payload
       # bytes = little-endian millivolts.  `-y` skips the interactive prompt,
-      # `-f` skips the "address already in use" check; if the PM8010 NACKs,
-      # `set -e` fails the unit so the error shows up in the journal.
+      # `-f` skips the "address already in use" check.
       i2ctransfer -y -f "$bus" w4@0x08 0x46 0x40 0xf0 0x0a # LDO7 avdd  2800 mV
       i2ctransfer -y -f "$bus" w4@0x08 0x43 0x40 0x08 0x07 # LDO4 dovdd 1800 mV
       i2ctransfer -y -f "$bus" w4@0x08 0x41 0x40 0x50 0x04 # LDO2 dvdd  1104 mV
