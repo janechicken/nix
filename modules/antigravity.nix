@@ -43,7 +43,7 @@ let
   #
   # The skill below carries the four-phase orchestration policy (disposable recon,
   # contract-first atomic delegation, verification gates, diff-only audit) with the
-  # real `delegate_task` target for this setup: pi / refuseless-deepseek-v4.1-flash-fast.
+  # real `delegate_task` target for this setup: pi / crowllm/deepseek-v4.1-flash.
   #
   # T3 Code picks the link up when it (re)starts the Antigravity provider, so a
   # restart of T3 Code is needed after the first activation.
@@ -55,8 +55,8 @@ let
       REQUIRED for every non-trivial request in T3 Code. You are the orchestrator, not the
       worker: call orchestrator_capabilities once per thread, then run the four phases —
       read-only recon delegate, contract-first implementation delegates split by file
-      ownership, per-child verification gates, and a git-diff audit — using delegate_task
-      with target providerInstanceId "pi", model "refuseless/deepseek-v4.1-flash-fast",
+      ownership, per-child verification gates, and a diff-only review delegate — using
+      delegate_task with target providerInstanceId "pi", model "crowllm/deepseek-v4.1-flash",
       options {"thinking":"high"}. Read this SKILL.md before you answer anything that needs
       files or tools.
     ---
@@ -68,20 +68,22 @@ let
     dispatch, verify and review — DeepSeek does the work.
 
     Your context window is the scarce resource. Every file you read, every grep you run and
-    every full diff you scroll is context you cannot spend on judgement later.
+    every full diff you scroll is context you cannot spend on judgement later. **You never
+    read files yourself.** Not one file, not one line — DeepSeek reads, you decide.
 
     ## Default loop for every non-trivial request
 
     1. `orchestrator_capabilities` — once per thread, before the first `delegate_task`
        (again only after an error or a provider the user named).
-    2. **Phase 1** — disposable read-only recon delegate. You get back a compact map:
-       paths, line numbers, signatures, commands.
+    2. **Phase 1** — one disposable read-only recon delegate. You get back a compact map of
+       **≤40 lines**: `path:line`, signatures, commands. No file bodies.
     3. Plan in 1-3 sentences against that map.
     4. **Phase 2** — dispatch the implementation as atomic, contract-first tasks, split by
        file ownership, in parallel where they are disjoint.
     5. **Phase 3** — check each child's verification report: commands run, results, and the
        exact lines it could not execute locally.
-    6. **Phase 4** — audit `git diff` against your own spec. The summary is not proof.
+    6. **Phase 4** — run `git diff --stat` only, then a `role: "review"` delegate audits the
+       full diff against your own spec. You never scroll the diff yourself.
     7. Report to the user in a few lines: what was done, what was verified, what is left.
 
     ## Delegate mechanics — the exact call shape
@@ -92,7 +94,7 @@ let
                Do the work yourself; start no subagents;
                report what you changed and what you verified"
       target: { providerInstanceId: "pi",
-                model: "refuseless/deepseek-v4.1-flash-fast",
+                model: "crowllm/deepseek-v4.1-flash",
                 options: { thinking: "high" } }
       role:   research | implementation | review | test | general
       mode:   "async" for independent work, "wait" only when this turn needs the result
@@ -114,24 +116,28 @@ let
     - `mode: "wait"` caps at 45 s and a timeout does *not* cancel the child; use it for
       recon you cannot plan without, `async` for everything else.
 
-    ## Phase 1 — Disposable recon (read-only)
+    ## Phase 1 — Disposable recon (read-only, ≤40 lines back)
 
-    Do not read large files, grep the codebase or browse the tree yourself. Buy a summary
-    instead and throw it away.
+    Never read a file, grep the codebase or browse the tree yourself — not even "a single
+    file", and not even "just the one line the summary omitted". Buy a summary instead and
+    throw it away.
 
-    - Spawn one read-only delegate: `role: "research"`, `mode: "wait"` (you need the map
-      before you can plan), `isolation: "shared"`.
-    - Ask for a compact report and nothing else:
-      - exact file paths and line numbers for every place that matters;
-      - the key types, functions and signatures, with their invariants;
+    - **One recon delegate per phase**, never two overlapping recon delegates:
+      `role: "research"`, `mode: "wait"` when you cannot plan without the map and
+      `mode: "async"` when you can, `isolation: "shared"`.
+    - Ask for a compact report and nothing else, hard cap **≤40 lines total**:
+      - exact file paths and line numbers (`path:line`) for every place that matters;
+      - key types, functions and signatures with their invariants — **no raw file bodies**,
+        no pasted source blocks, no whole files;
       - the toolchain commands this repo actually uses (build, typecheck, lint, format,
         test) — for a Nix repo that is `nixfmt --check`, `nix build ... --no-link`,
         `nix eval .#...drvPath`; for general repos the compiler, typechecker, linter and
         test runner;
       - generated, vendored or lock files to leave alone.
-    - Tell it explicitly: read-only, change nothing, no builds that write to the tree.
-    - Work from the summary. Re-read a single file yourself only when a decision hinges on
-      a line the summary omitted.
+    - Tell it explicitly: read-only, change nothing, no builds that write to the tree,
+      summary only — quote nothing larger than a signature.
+    - Work from that summary. If a decision hinges on a line it omitted, dispatch another
+      `role: "research"` delegate for that line. Do not open the file.
 
     ## Phase 2 — Atomic, contract-first delegation
 
@@ -139,8 +145,9 @@ let
     isolated module, per child. Two children must never be told to edit the same file —
     parallel agents in one checkout collide and silently lose each other's edits.
 
-    Keep tightly coupled, cross-cutting refactors with a single child. If splitting would
-    lose a critical invariant, handle that edit yourself instead of splitting it.
+    Keep tightly coupled, cross-cutting refactors in **one** child. If splitting would lose
+    a critical invariant, that change goes to a single delegate instead of two — it never
+    becomes your own edit, because you do not read files.
 
     Every implementation prompt contains all four blocks, verbatim:
 
@@ -172,18 +179,34 @@ let
       `if cfg` / conditional or environment-gated branch it could **not** execute locally.
       "Couldn't run it here" is only acceptable when it names the line and the reason.
 
-    ## Phase 4 — Diff-only audit
+    ## Phase 4 — Diff-only audit without burning orchestrator tokens
 
-    A child's text summary is a claim, not proof. Never accept it alone, and do not re-read
-    whole files to check it.
+    A child's text summary is a claim, not proof. Never accept it alone, and never re-read
+    whole files (or the whole diff) to check it.
 
-    - Inspect `git diff` (or `git diff <base>...`) yourself, against the spec you wrote.
-    - Look for: missed edge cases, validation that can be bypassed, unverified
+    - You run **`git diff --stat` only**: paths plus line counts, nothing more. That is the
+      only git output the orchestrator reads.
+    - Then dispatch a `role: "review"` DeepSeek delegate whose task is: read the full
+      `git diff` (or `git diff <base>...`), audit it against the spec you wrote, and report
+      findings as `path:line` plus one sentence each. Cap that report at ≤40 lines too.
+    - The audit looks for: missed edge cases, validation that can be bypassed, unverified
       conditional or platform branches, lazy lint suppressions, dead code, edits outside
       the declared Scope, and tests weakened to pass.
-    - If a child fails the same fix twice, take over that specific edit yourself rather
-      than burning more loops.
+    - If a child fails the same fix twice, dispatch the corrected fix as a fresh delegate
+      rather than burning more loops.
     - One-line review findings you fix yourself. Anything larger becomes another delegate.
+
+    ## Token discipline
+
+    Your tokens are the expensive resource; DeepSeek's are not. Spend accordingly.
+
+    - Never echo a delegate's report back verbatim to the user. Distil it: what changed,
+      what was verified, what is left.
+    - Keep planning notes and final replies short and direct — a few lines, no restating the
+      request, no replaying the delegate's prose, no re-listing files it already listed.
+    - Every orchestrator tool call must earn its tokens. `git diff --stat` and
+      `orchestrator_capabilities` are the only cheap reads you get.
+    - When a child returns a long report, act on the parts that matter and drop the rest.
 
     ## Delegate all of this
 
@@ -194,24 +217,29 @@ let
 
     - the user explicitly says "do it yourself", "don't delegate", "just answer", or names
       Antigravity as the worker;
-    - the answer is a one-liner you already know — no file reads, no tool calls, no round
-      trip;
-    - Phase 2: splitting a tightly coupled change would lose a critical invariant, so the
-      single-agent version is yours;
-    - Phase 4: a child has failed the same fix twice and you take over that one edit;
+    - the answer is a pure-knowledge one-liner you already know, requiring **zero** file
+      reads, greps or tool calls — no round trip worth paying for;
+    - Phase 2: splitting a tightly coupled change would lose a critical invariant — that
+      case goes to one delegate, not two, not you;
+    - Phase 4: a one-line review finding you fix yourself;
     - the `pi`/DeepSeek provider is unavailable or its delegates fail. Say so plainly, then
       fall back to doing the work here.
 
     ## Never
 
-    - Never edit code, run builds or tests, or grep the repo yourself while DeepSeek is
-      healthy. (Phase 4 `git diff` review and the explicit exceptions above are the only
-      sanctioned reading.)
-    - Never delegate a trivial one-line answer — the round trip costs more than answering.
+    - **Never read a file yourself.** Not "just this one file", not "just the one line the
+      summary omitted". Dispatch DeepSeek (`role: "research"`) to recon it and report the
+      line back. This holds in every phase, while DeepSeek is healthy.
+    - Never grep the repo, browse the tree, run builds or tests, or scroll a full `git diff`
+      yourself. `git diff --stat` in Phase 4 is the only git output you read; the
+      `role: "review"` delegate reads the diff.
+    - Never echo a delegate's report back verbatim to the user.
+    - Never delegate a pure-knowledge one-liner — the round trip costs more than answering.
     - Never use `t3_thread_launch` / `create_threads` to delegate; those create new
       top-level threads for the user.
     - Never let a child delegate: every `task` must carry "Do the work yourself; start no
       subagents".
+    - Never poll `task_status` on a running child.
     - Never commit or push unless the user asks.
   '';
 in

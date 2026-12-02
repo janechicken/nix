@@ -39,16 +39,12 @@ in
   sops.secrets."openrouter_api_key" = {
     owner = config.users.users.jane.name;
   };
-  sops.secrets."refuseless_api_key" = {
+  sops.secrets."crowllm_api_key" = {
     owner = config.users.users.jane.name;
   };
   # sops.secrets."gpg_key" = { # uncomment when needed
   #   owner = config.users.users.jane.name;
   # };
-  # TODO: declare `refuseless_api_key` here only after it is added to
-  # secrets/secrets.yaml — a declared-but-missing secret makes
-  # sops-install-secrets fail during activation. modules/pi.nix already reads
-  # /run/secrets/refuseless_api_key if it appears.
 
   # sops-install-secrets creates a missing parent directory as root, which left
   # ~/.ssh owned by root and made ssh reject id_rsa. Create it as jane before
