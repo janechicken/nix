@@ -43,7 +43,7 @@ let
   #
   # The skill below carries the four-phase orchestration policy (disposable recon,
   # contract-first atomic delegation, verification gates, diff-only audit) with the
-  # real `delegate_task` target for this setup: pi / crowllm/deepseek-v4.1-flash-1017-thinking.
+  # real `delegate_task` target for this setup: pi / crowllm/deepseek-ai/deepseek-v4.1-flash-1017.
   #
   # T3 Code picks the link up when it (re)starts the Antigravity provider, so a
   # restart of T3 Code is needed after the first activation.
@@ -56,7 +56,7 @@ let
       worker: call orchestrator_capabilities once per thread, then run the four phases —
       read-only recon delegate, contract-first implementation delegates split by file
       ownership, per-child verification gates, and a diff-only review delegate — using
-      delegate_task with target providerInstanceId "pi", model "crowllm/deepseek-v4.1-flash-1017-thinking",
+      delegate_task with target providerInstanceId "pi", model "crowllm/deepseek-ai/deepseek-v4.1-flash-1017",
       options {"thinking":"high"}. Read this SKILL.md before you answer anything that needs
       files or tools.
     ---
@@ -94,7 +94,7 @@ let
                Do the work yourself; start no subagents;
                report what you changed and what you verified"
       target: { providerInstanceId: "pi",
-                model: "crowllm/deepseek-v4.1-flash-1017-thinking",
+                model: "crowllm/deepseek-ai/deepseek-v4.1-flash-1017",
                 options: { thinking: "high" } }
       role:   research | implementation | review | test | general
       mode:   "async" for independent work, "wait" only when this turn needs the result

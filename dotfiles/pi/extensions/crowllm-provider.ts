@@ -107,6 +107,19 @@ const COMPAT: ModelCompat = {
 
 /** Verified shelf models (maxTokens capped to 32768 so CrowLLM pre-auth holds stay small). */
 const SEED: ProviderModel[] = [
+  // Primary model: the `deepseek-ai/` namespaced id (still published in
+  // GET /v1/models) and the default in modules/pi.nix + modules/antigravity.nix.
+  {
+    id: "deepseek-ai/deepseek-v4.1-flash-1017",
+    name: "DeepSeek V4.1 Flash 1017 (deepseek-ai)",
+    reasoning: true,
+    thinkingLevelMap: THINKING_LEVEL_MAP,
+    input: ["text", "image"],
+    cost: { input: 0.3, output: 1.2, cacheRead: 0.01, cacheWrite: 0 },
+    contextWindow: 1_048_576,
+    maxTokens: 32_768,
+    compat: COMPAT,
+  },
   {
     id: "deepseek-v4.1-flash",
     name: "DeepSeek V4.1 Flash",
@@ -140,8 +153,8 @@ const SEED: ProviderModel[] = [
     maxTokens: 32_768,
     compat: COMPAT,
   },
-  // The only v4.1 1017 id that streams `delta.reasoning_content`; the plain
-  // `deepseek-v4.1-flash-1017` above never does. Default model in modules/pi.nix.
+  // The only unnamespaced v4.1 1017 id that streams `delta.reasoning_content`;
+  // the plain `deepseek-v4.1-flash-1017` above never does.
   {
     id: "deepseek-v4.1-flash-1017-thinking",
     name: "DeepSeek V4.1 Flash 1017 Thinking",
