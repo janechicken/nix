@@ -84,7 +84,7 @@ const COMPAT: ModelCompat = {
   maxTokensField: "max_tokens",
   requiresReasoningContentOnAssistantMessages: true,
   thinkingFormat: "openai",
-  supportsStrictMode: false;
+  supportsStrictMode: false,
 };
 
 /** Verified shelf models (maxTokens capped to 32768 so CrowLLM pre-auth holds stay small). */
