@@ -39,6 +39,9 @@ in
   sops.secrets."openrouter_api_key" = {
     owner = config.users.users.jane.name;
   };
+  sops.secrets."refuseless_api_key" = {
+    owner = config.users.users.jane.name;
+  };
   sops.secrets."crowllm_api_key" = {
     owner = config.users.users.jane.name;
   };

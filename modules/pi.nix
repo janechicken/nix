@@ -5,20 +5,19 @@
 }:
 
 let
-  # The only extension wired in: the CrowLLM provider
-  # (crowllm.com, [OI]-compatible). Passed via --extension so pi loads
-  # it from the repo tree; the API key comes from the environment
-  # (CROWLLM_API_KEY), never from a tracked file.
+  # Local provider extensions wired via --extension so pi loads them from the
+  # repo tree; API keys come from sops-nix (/run/secrets/*), never tracked here.
+  refuselessExtension = ../dotfiles/pi/extensions/refuseless-provider.ts;
   crowllmExtension = ../dotfiles/pi/extensions/crowllm-provider.ts;
 
-  # Sourced by the pi wrapper. The key is read from the sops-nix tmpfs only if
-  # the secret is provisioned, so a host without it still launches pi (the
-  # extension then registers its bundled seed models).
-  #
-  # One-time provisioning on a NixOS host:
-  #   sops secrets/secrets.yaml          # add: crowllm_api_key: ...
-  #   (plus sops.secrets."crowllm_api_key" in secrets/sops-nix.nix)
+  # Sourced by the pi wrapper. Each key is read from the sops-nix tmpfs only if
+  # provisioned, so a host without it still launches pi (extensions fall back
+  # to their bundled seed models).
   piEnv = pkgs.writeText "pi-env.sh" ''
+    if [ -r /run/secrets/refuseless_api_key ]; then
+      REFUSELESS_API_KEY="$(cat /run/secrets/refuseless_api_key)"
+      export REFUSELESS_API_KEY
+    fi
     if [ -r /run/secrets/crowllm_api_key ]; then
       CROWLLM_API_KEY="$(cat /run/secrets/crowllm_api_key)"
       export CROWLLM_API_KEY
@@ -62,8 +61,11 @@ in
       - This is NixOS: a missing system tool is `nix-shell -p <pkg>`, never apt/pip/npm.
     '';
 
-    # ZERO local extensions besides crowllm; no remote extension packages.
-    extensions = [ crowllmExtension ];
+    # Only local provider extensions (refuseless + crowllm); no remote packages.
+    extensions = [
+      refuselessExtension
+      crowllmExtension
+    ];
 
     settings = {
       defaultProvider = "crowllm";

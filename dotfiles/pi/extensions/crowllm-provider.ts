@@ -48,7 +48,7 @@ type ModelCompat = {
   supportsStore: false;
   maxTokensField: "max_tokens";
   requiresReasoningContentOnAssistantMessages: true;
-  thinkingFormat: "deepseek";
+  thinkingFormat: "openai";
   supportsStrictMode: false;
 };
 
@@ -83,11 +83,11 @@ const COMPAT: ModelCompat = {
   supportsStore: false,
   maxTokensField: "max_tokens",
   requiresReasoningContentOnAssistantMessages: true,
-  thinkingFormat: "deepseek",
-  supportsStrictMode: false,
+  thinkingFormat: "openai",
+  supportsStrictMode: false;
 };
 
-/** The 8 verified shelf models (id/name/limits/pricing read from CrowLLM). */
+/** Verified shelf models (maxTokens capped to 32768 so CrowLLM pre-auth holds stay small). */
 const SEED: ProviderModel[] = [
   {
     id: "deepseek-v4.1-flash",
@@ -97,7 +97,18 @@ const SEED: ProviderModel[] = [
     input: ["text", "image"],
     cost: { input: 0.25, output: 1.15, cacheRead: 0.01, cacheWrite: 0 },
     contextWindow: 1_048_576,
-    maxTokens: 393_216,
+    maxTokens: 32_768,
+    compat: COMPAT,
+  },
+  {
+    id: "deepseek-v4.1-flash-thinking",
+    name: "DeepSeek V4.1 Flash Thinking",
+    reasoning: true,
+    thinkingLevelMap: THINKING_LEVEL_MAP,
+    input: ["text", "image"],
+    cost: { input: 0.25, output: 1.15, cacheRead: 0.01, cacheWrite: 0 },
+    contextWindow: 1_048_576,
+    maxTokens: 32_768,
     compat: COMPAT,
   },
   {
@@ -108,7 +119,7 @@ const SEED: ProviderModel[] = [
     input: ["text", "image"],
     cost: { input: 0.3, output: 1.2, cacheRead: 0.01, cacheWrite: 0 },
     contextWindow: 1_048_576,
-    maxTokens: 1_048_576,
+    maxTokens: 32_768,
     compat: COMPAT,
   },
   {
@@ -119,7 +130,7 @@ const SEED: ProviderModel[] = [
     input: ["text", "image"],
     cost: { input: 0.14, output: 0.55, cacheRead: 0.01, cacheWrite: 0 },
     contextWindow: 1_048_576,
-    maxTokens: 393_216,
+    maxTokens: 32_768,
     compat: COMPAT,
   },
   {
@@ -130,7 +141,7 @@ const SEED: ProviderModel[] = [
     input: ["text", "image"],
     cost: { input: 0.15, output: 0.6, cacheRead: 0.02, cacheWrite: 0 },
     contextWindow: 1_048_576,
-    maxTokens: 393_216,
+    maxTokens: 32_768,
     compat: COMPAT,
   },
   {
@@ -141,7 +152,7 @@ const SEED: ProviderModel[] = [
     input: ["text"],
     cost: { input: 0.1, output: 0.99, cacheRead: 0.01, cacheWrite: 0 },
     contextWindow: 1_048_576,
-    maxTokens: 131_072,
+    maxTokens: 32_768,
     compat: COMPAT,
   },
   {
@@ -152,7 +163,7 @@ const SEED: ProviderModel[] = [
     input: ["text"],
     cost: { input: 0.55, output: 1.8, cacheRead: 0.06, cacheWrite: 0 },
     contextWindow: 1_048_576,
-    maxTokens: 393_216,
+    maxTokens: 32_768,
     compat: COMPAT,
   },
   {
@@ -163,7 +174,7 @@ const SEED: ProviderModel[] = [
     input: ["text"],
     cost: { input: 1.19, output: 2.29, cacheRead: 0.1, cacheWrite: 0 },
     contextWindow: 1_048_576,
-    maxTokens: 1_048_576,
+    maxTokens: 32_768,
     compat: COMPAT,
   },
   {
@@ -174,7 +185,7 @@ const SEED: ProviderModel[] = [
     input: ["text"],
     cost: { input: 0.99, output: 1.99, cacheRead: 0.1, cacheWrite: 0 },
     contextWindow: 1_048_576,
-    maxTokens: 131_072,
+    maxTokens: 32_768,
     compat: COMPAT,
   },
 ];
