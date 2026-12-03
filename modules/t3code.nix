@@ -220,6 +220,14 @@ in
       # transition while an older desktop backend still holds `~/.t3` must never
       # end in `start-limit-hit`.
       StartLimitIntervalSec = 0;
+      # `nh home switch` runs `sd-switch`, which defaults to `StopStart` for a
+      # changed unit: a `StopUnit` D-Bus job followed by a later `StartUnit`.
+      # Stopping `t3code.service` tears down its `t3code-pi-*.scope` children,
+      # and killing those kills `sd-switch` itself (it runs inside such a scope
+      # when the switch is started from a T3 Code agent), so the second call
+      # never lands and the server stays down. `restart` makes sd-switch issue
+      # one atomic `RestartUnit` job instead, so the switch survives the bounce.
+      X-SwitchMethod = "restart";
     };
     Service = {
       Type = "simple";
