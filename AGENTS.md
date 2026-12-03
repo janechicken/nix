@@ -41,7 +41,7 @@ nix flake update nixpkgs         # update single input
 - **pkgs/**: Custom derivations:
   - `pkgs/ida-pro/` + `pkgs/ida-pro-mcp/` — IDA Pro wrapper (`ida`/`idat` + `ida-pro-mcp`/`idalib-mcp`) around the out-of-band install at `~/.local/opt/ida`; IDA 9.5 ships native x86_64 **and** arm64, so no arch gate
   - `pkgs/joyshockmapper/` — JoyShockMapper custom curve fork
-  - `pkgs/linux-mahua/` — Linux 7.4-rc3 + 14 Kalambo/Mahua/14Q8Y11 patches (`linuxPackages_mahua`); see `hosts/yogabook/BRINGUP.md` for hardware status, verification commands, and invariants
+  - `pkgs/linux-mahua/` — Linux 7.4-rc3 + 14 Kalambo/Mahua/14Q8Y11 patches (`linuxPackages_mahua`); see `hosts/yogabook/BRINGUP.md` for hardware status, verification commands, and invariants; `hosts/yogabook/TODO.md` for open work
   - `pkgs/mesa-mahua/` — Scoped Mesa with Adreno X2-45 (`0xc144060020`) support for `yogabook` (`hardware.graphics.package`)
   - `pkgs/rea/` — REA (reverse-engineering agent CLI + MCP server); its `skills/reverse-engineer-anything` is the user skill
 - **Agents & editors** (home-manager modules, both hosts): `pi.nix` — pi coding agent via `pi-nix` with local `refuseless` and `crowllm` provider extensions (`dotfiles/pi/extensions/{refuseless,crowllm}-provider.ts`); `rea.nix` — `pkgs.rea` + `pkgs.ida-pro`, the `~/.config/rea/ida-mcp.json` headless IDA registration, and the `rea` MCP server in pi / Antigravity ACP (T3 Code profile) / Antigravity IDE; `t3code.nix` — T3 Code from nixpkgs; `antigravity.nix` — Google Antigravity IDE + ACP server from nixpkgs.
