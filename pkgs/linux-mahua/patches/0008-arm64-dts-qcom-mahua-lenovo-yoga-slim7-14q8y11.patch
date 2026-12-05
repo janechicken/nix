@@ -769,12 +769,12 @@ index 000000000..9ce0e79ed
 +		/*
 +		 * Verified from DSDT \_SB.ECKB._CRS: GpioInt on virtual pin
 +		 * 0x02C0 -> GIO0 Bank 11 -> GSIV 0x02EF -> CIPR PDC 132 ->
-+		 * TLMM GPIO 67. Note: DSDT flags are Edge/ActiveLow (0x0013),
-+		 * while upstream Lenovo Glymur/Mahua boards use LEVEL_LOW;
-+		 * switch to IRQ_TYPE_EDGE_FALLING if keyboard IRQs misbehave
-+		 * on hardware.
++		 * TLMM GPIO 67. DSDT flags are Edge/ActiveLow (0x0013), so
++		 * use IRQ_TYPE_EDGE_FALLING to match: qcom-pdc then latches
++		 * the EC's short wake pulses during s2idle, whereas LEVEL_LOW
++		 * only woke after spamming keys.
 +		 */
-+		interrupts-extended = <&tlmm 67 IRQ_TYPE_LEVEL_LOW>;
++		interrupts-extended = <&tlmm 67 IRQ_TYPE_EDGE_FALLING>;
 +
 +		vdd-supply = <&vreg_misc_3p3>;
 +		vddl-supply = <&vreg_l15b_e0_1p8>;

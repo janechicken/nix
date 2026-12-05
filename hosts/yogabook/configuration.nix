@@ -404,6 +404,8 @@
       "efi=novamap"
       "arm-smmu.disable_bypass=0"
       "mem_sleep_default=s2idle"
+      # Logs which IRQ aborted / woke the s2idle entry in the journal.
+      "pm_debug_messages"
       "console=tty0"
       "console=tty1"
       "fbcon=font:TER16x32"
