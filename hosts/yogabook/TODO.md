@@ -15,10 +15,11 @@ is only the *unfinished* work.
 
 ---
 
-## 1. Pending reboot & live checks (already committed + switched)
+## 1. Pending reboot & live checks (committed, not yet switched)
 
-Reboot to activate the new DTB (`nh os switch .` is already done; kernel/DTB
-activate on next boot), then verify:
+Option B is implemented (`b7b171e`) but `nh os switch .` has **not** been run on
+the laptop, so neither the patched `qcom-pm8008` nor the updated DTB is live.
+Run `nh os switch .` and reboot, then verify:
 
 ### Camera Option B — in-kernel PM8010 regulators (patch `0015` + `pmic@8` in the overlay)
 ```bash
