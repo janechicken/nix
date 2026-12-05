@@ -20,17 +20,25 @@ is only the *unfinished* work.
 Reboot to activate the new DTB (`nh os switch .` is already done; kernel/DTB
 activate on next boot), then verify:
 
-### Camera Option A — `23fd9ff` (userspace PM8010 rails) + `5c31fdf` (skip cleanly on old DTB)
+### Camera Option B — in-kernel PM8010 regulators (patch `0015` + `pmic@8` in the overlay)
 ```bash
-journalctl -u mahua-camera-pmic --no-pager      # expect: PM8010 at 0x08 on i2c-N, 3x enable + VSET readback
-dmesg | grep -i ov08x40                          # expect NO 'chip-id -6' / 'chip-id mismatch'
+ls -l /sys/bus/i2c/drivers/pm8008/ | grep 0008   # PM8010 bound as an MFD
+ls /sys/bus/platform/drivers/qcom-pm8008-regulator/
+for r in l2 l4 l7; do
+  d=$(dirname $(grep -l "vreg_cam_$r" /sys/class/regulator/*/name | head -1))
+  printf '%s: %s uV, %s\n' "vreg_cam_$r" "$(cat "$d/microvolts")" "$(cat "$d/state")"
+done                                             # 1104000 / 1800000 / 2800000, enabled
+dmesg | grep -iE 'pm8008|ov08x40'                # expect NO 'chip-id -6' / 'chip-id mismatch'
 ls /dev/v4l-subdev*                              # sensor subdev present after bind
 wpctl status                                     # 'Video/Source' node shows for Discord
 ```
-Notes from current (pre-reboot) boot: `mahua-camera-pmic` runs and programs the
-rails, but `ov08x40 14-0036` still fails probe with `error reading chip-id
-register: -6` (dummy regulators / sensor not answering) — confirm whether the
-new DTB + reboot brings real pixels. If it does **not**, go to §2 Option B.
+Status: **pending `nh os switch .` + reboot to load patched `qcom-pm8008` and
+updated DTB.** The rails are now DT regulators (`pmic@8` / `ldo2`/`ldo4`/`ldo7`
+on `&i2c5`, supplies wired on `camera@36`), so `systemd.services.mahua-camera-pmic`
+and its `i2ctransfer` writes are gone — the only thing the old unit proved is
+that the three LDOs make `0x36` answer. If the sensor *still* fails probe after
+the reboot, the remaining suspects are the regulator `-EPROBE_DEFER` ordering
+(`dmesg | grep -i deferred`) and the PMIC's secondary address `0x09`.
 
 ### USB-C QMP PHY fix — `54eb436`
 ```bash
@@ -55,14 +63,14 @@ Idle (well over 5 s) → play: must come back clean, no `-61`/`-ENODATA` dropout
 
 ## 2. Camera follow-ups (`yogabook`)
 
-- **Option B — proper kernel driver (~40 min kernel rebuild), only if §1 confirms
-  live `ovti,ov08x40` pixels:** a ~20-line patch to
-  `drivers/mfd/qcom-pm8008.c` allowing `client->irq == 0` (regulator-only cell)
-  + a `qcom,pm8010` compatible, plus a `pmic@8` DT node on `b94000.i2c` so
-  Linux's regulator framework powers `LDO2/4/7` on demand instead of userspace
-  `i2ctransfer` (`systemd.services.mahua-camera-pmic` in
-  `hosts/yogabook/configuration.nix`). This also lets the sensor's own
-  regulator API do the sequencing.
+- **Option B — implemented (patch `0015` + DT `pmic@8`), awaiting reboot.**
+  `drivers/mfd/qcom-pm8008.c` now accepts an IRQ-less `qcom,pm8010` and
+  instantiates only the `pm8008-regulator` cell, and
+  `hosts/yogabook/dt/camera-soc-overlay.dts` describes `pmic@8` on `&i2c5`
+  (`ldo2` 1104 mV / `ldo4` 1800 mV / `ldo7` 2800 mV, read/written through the
+  PMIC's secondary I2C address `0x09`) with `dvdd`/`dovdd`/`avdd` wired on
+  `camera@36`. `systemd.services.mahua-camera-pmic` is deleted. Nothing left to
+  do here except the §1 reboot check.
 - **Aux IR / presence camera** (`st,vd55g0` on CSIPHY0 `phy@ace4000`,
   `cam_cc_mclk0_clk`, reset GPIO 109, `LDO1/3/4`): no mainline driver in
   7.4-rc3 (only `st-vd55g1`/`vd55g4`/`vd65g4`). `phy@ace4000` stays
@@ -70,21 +78,20 @@ Idle (well over 5 s) → play: must come back clean, no `-61`/`-ENODATA` dropout
 
 ---
 
-## 3. Battery / Power optimizations (`yogabook`, not yet applied)
+## 3. Battery / Power optimizations (`yogabook`)
 
-- **Lid-close suspend + shorter `hypridle` DPMS-off** (~2.5–3.5 W when closed):
+- **Applied:** `kernel.nmi_watchdog = 0` + `vm.dirty_writeback_centisecs = 1500`,
+  `tailscaled` autostart disabled (`wantedBy = lib.mkForce [ ]`, start manually
+  on demand), `mahua-power-profile` dynamic AC/battery CPU/GPU caps (2.21 GHz
+  CPU / 4 ms schedutil rate limit / 572 MHz GPU on battery; full clocks on AC),
+  Brave managed Memory Saver policy (`/etc/brave/policies/managed/mahua-power.json`),
+  and `hypridle` DPMS-off shortened from 600 s to 180 s
+  (`idleDpmsTimeout = 180` in `hosts/yogabook/home.nix`).
+- **Pending user approval — lid-close suspend** (~2.5–3.5 W when closed):
   `HandleLidSwitch` is currently `"lock"` in `hosts/yogabook/configuration.nix`
-  (`services.logind.settings.Login`, keeps the SoC awake at ~3.9 W) and hypridle
-  DPMS-off is 600 s (`idleDpmsTimeout` default in `modules/hyprland-home.nix`).
+  (`services.logind.settings.Login`, keeps the SoC awake at ~3.9 W).
   Switch to `HandleLidSwitch = "suspend"` (keep `HandleLidSwitchDocked =
-  "ignore"`) + shorter DPMS-off (e.g. 180 s) — **needs user approval + `s2idle`
-  soak testing**.
-- **`tailscaled` offline retry loop** (~0.1–0.3 W + ~50–60 log lines/min): dials
-  IPv6 DERP endpoints on IPv4-only networks (`NetInfo{... ipv6=false ...}`).
-  Fix via `tailscale up`/`down`, disabling IPv6 DERP churn, or disabling
-  autostart on `yogabook` (`modules/tailscale.nix`; currently enabled+active).
-- **Safe kernel sysctls not yet added** (~0.1–0.2 W): `kernel.nmi_watchdog = 0`
-  and `vm.dirty_writeback_centisecs = 1500` in `hosts/yogabook/configuration.nix`.
+  "ignore"`) — **needs user approval + `s2idle` soak testing**.
 - **Upstream-blocked floor (~2.5 W):** `ath12k` WCN7850 runtime PM, PCIe/eDP PHY
   runtime PM, `fa3000`/`fa5000` QMP PHY `pm_runtime` refcount leak.
 

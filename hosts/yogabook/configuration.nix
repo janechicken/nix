@@ -76,6 +76,10 @@
     # power button, and keyboard remain enabled wakeup sources.
     ACTION=="add|bind", SUBSYSTEM=="i2c", ATTR{modalias}=="of:Ntouchpad*", ATTR{power/wakeup}="disabled"
 
+    # Re-apply AC vs battery CPU/GPU frequency caps whenever a charger is
+    # plugged or unplugged (`qcom-battmgr-{ac,usb,wls}` emit `change` events).
+    ACTION=="change", SUBSYSTEM=="power_supply", KERNEL=="qcom-battmgr-*", RUN+="${pkgs.systemd}/bin/systemctl start --no-block mahua-power-profile.service"
+
     # ── Runtime PM on the unused USB controllers (battery life) ────────────
     # dwc3 core takes a pm_runtime_forbid() reference in .probe, so the glue
     # devices never autosuspend by default. Writing power/control="auto" drops
@@ -422,6 +426,14 @@
       "ath12k_wifi7"
     ];
 
+    # Idle power sysctls: disable the periodic PMU NMI watchdog across all
+    # cores and lengthen dirty writeback (5 s -> 15 s) so NVMe APST stays in
+    # deeper power states longer.
+    kernel.sysctl = {
+      "kernel.nmi_watchdog" = 0;
+      "vm.dirty_writeback_centisecs" = 1500;
+    };
+
     # Camera stack probe ordering. `camcc_glymur` is the GDSC + clock provider
     # for every camera node in dt/camera-soc-overlay.dts, and the three camera
     # drivers below all attach through dev_pm_domain_attach() -> genpd.
@@ -443,6 +455,13 @@
     #
     # `pre:` softdeps make the ordering explicit regardless of which of the
     # three udev modprobes runs first. Camera-only, no kernel/Mesa rebuild.
+    #
+    # No softdep is needed for `ov08x40` / `qcom_pm8008`: the sensor node now
+    # takes `dovdd`/`avdd`/`dvdd` from the PM8010 regulator nodes, and the
+    # regulator core returns a plain -EPROBE_DEFER (it does *not* go through
+    # driver_deferred_probe_check_state()), so the sensor is retried as soon as
+    # the `qcom-pm8008` module registers LDO2/LDO4/LDO7. Adding one here would
+    # only duplicate that.
     extraModprobeConfig = ''
       softdep i2c_qcom_cci pre: camcc_glymur
       softdep phy_qcom_mipi_csi2 pre: camcc_glymur
@@ -589,6 +608,13 @@
     appimage-run
     brightnessctl
     openssh
+
+    # Camera verification (`cam -l`, `media-ctl -p`, `v4l2-ctl --list-devices`)
+    # plus `i2ctransfer` for the PM8010/OV08X40 bring-up checks in
+    # hosts/yogabook/BRINGUP.md §9.
+    libcamera
+    v4l-utils
+    i2c-tools
   ];
 
   # WirePlumber ALSA policy for the ADSP `q6apm` card (`hw:0,0` playback +
@@ -660,6 +686,62 @@
     "w- /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us - - - - 1000"
   ];
 
+  # Avoid tailscaled's offline IPv6 controlplane/logtail retry loop (~0.1-0.3 W
+  # + constant journal churn when logged out). Keep the package and unit
+  # installed so `sudo systemctl start tailscaled` still works on demand.
+  systemd.services.tailscaled.wantedBy = lib.mkForce [ ];
+
+  # Brave managed policy for lower browser-open idle draw: suspend inactive
+  # background tabs (Memory Saver) so they stop firing JS timers, and keep
+  # background apps / metrics off while leaving foreground scrolling at 60 Hz.
+  environment.etc."brave/policies/managed/mahua-power.json".text = builtins.toJSON {
+    HighEfficiencyModeEnabled = true;
+    BackgroundModeEnabled = false;
+    MetricsReportingEnabled = false;
+  };
+
+  # Dynamic AC vs battery CPU/GPU turbo cap for browser-open idle efficiency.
+  # On battery, browser/Electron micro-bursts otherwise spike schedutil to
+  # 4.03 GHz (high Vdd cliff) and GPU devfreq to 915 MHz. Capping battery to
+  # 2.21 GHz CPU + 4 ms schedutil rate limit + 572 MHz GPU keeps 60 Hz browsing
+  # snappy while cutting bursty idle draw; plugging AC restores full clocks.
+  systemd.services.mahua-power-profile = {
+    description = "Switch CPU/GPU frequency caps between AC and battery";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "systemd-tmpfiles-setup.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = false;
+    };
+    script = ''
+      on_ac=0
+      for ps in qcom-battmgr-ac qcom-battmgr-usb qcom-battmgr-wls; do
+        f="/sys/class/power_supply/$ps/online"
+        if [ -r "$f" ] && [ "$(cat "$f")" = "1" ]; then
+          on_ac=1
+          break
+        fi
+      done
+
+      if [ "$on_ac" = "1" ]; then
+        cpu_max=4032000
+        rate_limit=1000
+        gpu_max=915000000
+      else
+        cpu_max=2208000
+        rate_limit=4000
+        gpu_max=572000000
+      fi
+
+      [ -w /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq ] && \
+        printf '%s\n' "$cpu_max" > /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq || true
+      [ -w /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us ] && \
+        printf '%s\n' "$rate_limit" > /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us || true
+      [ -w /sys/class/devfreq/3d00000.gpu/max_freq ] && \
+        printf '%s\n' "$gpu_max" > /sys/class/devfreq/3d00000.gpu/max_freq || true
+    '';
+  };
+
   # power_supply_register_no_ws() emits the udev add uevent before calling
   # device_init_wakeup(), so disabling batt/wls wakeups via udev is racy.
   # Keep qcom-battmgr-ac and qcom-battmgr-usb enabled for charger-plug wake.
@@ -682,138 +764,14 @@
     '';
   };
 
-  # ── Camera rail power: Option A, zero kernel rebuild ────────────────────
-  # The OV08X40's three rails are LDO7 / LDO4 / LDO2 of the "Leica #0" camera
-  # companion PMIC, a PM8010 on \_SB.I2C6 = QUP_0_SE_5 (b94000.i2c) at i2c
-  # address 0x08 (live: REVID 0x51 primary / 0x41 secondary).  Its register
-  # map is the PM8008 one — drivers/mfd/qcom-pm8008.c: 16-bit big-endian
-  # register addresses, 8-bit values, per-LDO base 0x4100 (LDO2) / 0x4300
-  # (LDO4) / 0x4600 (LDO7), the set point at base+0x40 as a *little-endian
-  # 16-bit millivolt* number (pm8008_regulator_set_voltage_sel(),
-  # regmap_bulk_write of 2 bytes) and the enable bit BIT(7) at base+0x46.
-  #
-  # 7.4-rc3's qcom-pm8008 driver only binds `qcom,pm8008`, which needs IRQs the
-  # PM8010 has no wiring for here, and mahua.dtsi describes no pmic-id "I"
-  # regulator set at all — so avdd/dovdd/dvdd still fall back to the sensor
-  # driver's dummy regulators.  Instead of patching qcom-pm8008.c (kernel
-  # rebuild) the rails are programmed from userspace, which is enough to prove
-  # live probe + streaming.  The proper fix is still a DT regulator set for
-  # PMIC "I" (optionally with qcom-pm8008.c taught about IRQ-less PM8010).
-  #
-  # Register writes, spelled out (reg 0x4640 <- 0xf0 0x0a = LE16 0x0AF0 =
-  # 2800 mV, 0x4340 <- 0x08 0x07 = 1800 mV, 0x4140 <- 0x50 0x04 = 1104 mV):
-  #
-  #   i2ctransfer -y -f $bus w4@0x08 0x46 0x40 0xf0 0x0a   # LDO7 avdd
-  #   i2ctransfer -y -f $bus w4@0x08 0x43 0x40 0x08 0x07   # LDO4 dovdd
-  #   i2ctransfer -y -f $bus w4@0x08 0x41 0x40 0x50 0x04   # LDO2 dvdd
-  #   i2ctransfer -y -f $bus w2@0x08 0x46 0x46 r1            # LDO7 EN read
-  #   i2ctransfer -y -f $bus w3@0x08 0x46 0x46 <cur|0x80>    # LDO7 EN write
-  #   ... and the same pair for 0x43 (dovdd) and 0x41 (dvdd).
-  #
-  # The bus number is *not* hardcoded: it is allocated in probe order (it is
-  # i2c-9 on the current boot) and is resolved from the platform device.
-  # The shared active-high camera power enable, TLMM GPIO 106, is already
-  # asserted before this runs by the `cam-pmic-en-hog` in
-  # dt/camera-soc-overlay.dts, so 0x08 answers as soon as the bus exists.
-  #
-  # Wanted by suspend.target as well, which is not the suspend *entry*: on
-  # systemd 262 `suspend.target` carries `Requires=systemd-suspend.service` +
-  # `After=systemd-suspend.service`, so it is only reached once the machine has
-  # resumed.  With `RemainAfterExit = false` the unit therefore re-asserts the
-  # three rails after every sleep, which is what the sensor needs if the PMIC
-  # loses them across s2idle.
-  systemd.services.mahua-camera-pmic = {
-    description = "Power the PM8010 camera companion PMIC and (re)bind ov08x40";
-    wantedBy = [
-      "multi-user.target"
-      "suspend.target"
-    ];
-    after = [
-      "systemd-udev-settle.service"
-      "suspend.target"
-    ];
-    wants = [ "systemd-udev-settle.service" ];
-    path = [
-      pkgs.kmod
-      pkgs.i2c-tools
-    ];
-    serviceConfig = {
-      Type = "oneshot";
-      RemainAfterExit = false;
-    };
-    script = ''
-      # CONFIG_I2C_CHARDEV=y in this kernel, so this is a no-op that documents
-      # the dependency on /dev/i2c-* existing.
-      modprobe i2c-dev
-
-      bus=
-      for d in /sys/bus/platform/devices/b94000.i2c/i2c-*; do
-        [ -e "$d/name" ] || continue
-        bus=''${d##*/i2c-}
-        break
-      done
-      if [ -z "$bus" ]; then
-        echo "mahua-camera-pmic: no i2c bus under b94000.i2c (older DTB?); skipping"
-        exit 0
-      fi
-      echo "mahua-camera-pmic: PM8010 at 0x08 on i2c-$bus"
-
-      # Probe REVID before writing: when switching live from a pre-hog DTB
-      # (before cam-pmic-en-hog holds GPIO 106 high) 0x08 can NACK; skip
-      # cleanly instead of failing `nh os switch`.
-      if ! i2ctransfer -y -f "$bus" w2@0x08 0x01 0x04 r2 >/dev/null 2>&1; then
-        echo "mahua-camera-pmic: PM8010 at 0x08 not responding on i2c-$bus (reboot into new DTB?); skipping"
-        exit 0
-      fi
-
-      # Voltage set points: 16-bit big-endian register address, two payload
-      # bytes = little-endian millivolts.  `-y` skips the interactive prompt,
-      # `-f` skips the "address already in use" check.
-      i2ctransfer -y -f "$bus" w4@0x08 0x46 0x40 0xf0 0x0a # LDO7 avdd  2800 mV
-      i2ctransfer -y -f "$bus" w4@0x08 0x43 0x40 0x08 0x07 # LDO4 dovdd 1800 mV
-      i2ctransfer -y -f "$bus" w4@0x08 0x41 0x40 0x50 0x04 # LDO2 dvdd  1104 mV
-
-      # Enable = BIT(7) of base+0x46.  Read-modify-write rather than a plain
-      # 0x80 write so the other bits of that register survive.
-      enable_ldo() {
-        hi=$1
-        name=$2
-        cur=$(i2ctransfer -y -f "$bus" w2@0x08 "$hi" 0x46 r1)
-        new=$(printf '0x%02x' $(( cur | 0x80 )))
-        i2ctransfer -y -f "$bus" w3@0x08 "$hi" 0x46 "$new"
-        echo "mahua-camera-pmic: $name enable reg 0x''${hi}46: $cur -> $new"
-      }
-
-      enable_ldo 0x46 avdd
-      enable_ldo 0x43 dovdd
-      enable_ldo 0x41 dvdd
-
-      # Readback for the journal: LE16 millivolts at base+0x40.
-      for ldo in 0x46:avdd 0x43:dovdd 0x41:dvdd; do
-        hi=''${ldo%%:*}
-        name=''${ldo##*:}
-        echo "mahua-camera-pmic: $name VSET @0x''${hi}40 = $(i2ctransfer -y -f "$bus" w2@0x08 "$hi" 0x40 r2)"
-      done
-
-      # The sensor node is now at 0x36 (see dt/camera-soc-overlay.dts), so the
-      # i2c client is called "<bus>-0036".  If it probed before this unit ran
-      # — i.e. the chip-ID read failed because the rails were still down — the
-      # device has no driver symlink and is simply re-bound now that power is
-      # up.  The bind file wants the *device name*, not its sysfs path.
-      modprobe ov08x40 || true
-      for dir in /sys/bus/platform/devices/ac15000.cci/i2c-*; do
-        for dev in "$dir"/*-0036; do
-          [ -e "$dev" ] || continue
-          if [ -e "$dev/driver" ]; then
-            echo "mahua-camera-pmic: $(basename "$dev") already bound"
-            continue
-          fi
-          echo "mahua-camera-pmic: rebinding $(basename "$dev")"
-          echo "$(basename "$dev")" > /sys/bus/i2c/drivers/ov08x40/bind || true
-        done
-      done
-    '';
-  };
+  # ── Camera rail power: DT regulators, no userspace unit ─────────────────
+  # The OV08X40's three rails are LDO7 / LDO4 / LDO2 of the "Leica #0"
+  # camera companion PMIC (PM8010 on b94000.i2c @ 0x08) and are now a real
+  # DT regulator set: `pmic@8` + `regulators` in dt/camera-soc-overlay.dts,
+  # bound by `qcom,pm8008` through the IRQ-less `qcom,pm8010` compatible
+  # (pkgs/linux-mahua/patches/0015-mfd-qcom-pm8008-support-irq-less-pm8010).
+  # The sensor's own devm_regulator_bulk_get() does the sequencing, so the
+  # former `mahua-camera-pmic` i2ctransfer unit is gone.
 
   # ── s2idle sleep quirks: unbind before suspend, rebind after resume ─────
   # Two devices break s2idle resume on 83QR:

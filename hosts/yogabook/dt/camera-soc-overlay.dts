@@ -131,10 +131,15 @@
  *     i2c address 0x08 on \_SB.I2C6 = QUP_0_SE_5 (0xb94000.i2c).  Register
  *     map is the PM8008 one (mfd/qcom-pm8008.c: 16-bit reg, 8-bit value,
  *     base 0x4100/0x4300/0x4600 for LDO2/4/7, VSET as a little-endian
- *     16-bit millivolt value at base+0x40, enable bit BIT(7) at base+0x46),
- *     but 7.4-rc3 only binds `qcom,pm8008` and that driver demands IRQs, so
- *     the rails are programmed from userspace instead (Option A, see the
- *     mahua-camera-pmic unit in configuration.nix).  The shared
+ *     16-bit millivolt value at base+0x40, enable bit BIT(7) at base+0x46).
+ *     7.4-rc3's `qcom-pm8008` driver only binds `qcom,pm8008` and demands
+ *     IRQs the PM8010 has no wiring for, so it is taught about an IRQ-less
+ *     `qcom,pm8010` (patch 0015: same probe, regulator-only cell list when
+ *     client->irq == 0) and the rails are described properly in DT instead
+ *     of being poked from userspace.  The MFD still opens the *secondary*
+ *     I2C address 0x09 with devm_i2c_new_dummy_device(addr + 1) and hands
+ *     that regmap to pm8008-regulator, so the LDO registers are read and
+ *     written at 0x09 while the DT node itself lives at 0x08.  The shared
  *     active-high camera power enable is TLMM GPIO 106 (TLMMGPIO_V2 0x6A in
  *     both camf_res_qrd.bin and cami_res_qrd.bin) and is hogged high below.
  */
@@ -512,27 +517,32 @@
 			 * slave_config 16).  The SEE physical-sensor config
 			 * ov08x_2.pb encodes 108 (0x6C, the 8-bit form of 0x36)
 			 * and that is the strap this unit has: with the PM8010
-			 * companion PMIC powered (see the cam-pmic-en-hog below
-			 * and the mahua-camera-pmic unit) a chip-ID read at
-			 * 0x10 returns -ENXIO (clean NACK) while 0x36 ACKs.
+			 * companion PMIC powered (see the cam-pmic-en-hog below)
+			 * a chip-ID read at 0x10 returns -ENXIO (clean NACK)
+			 * while 0x36 ACKs.
 			 *
 			 * Supplies: the vendor power sequence
 			 * (camf_res_qrd.bin) is BUCK_BOOST1_B_E0, LDO7_I0,
-			 * LDO4_I0, LDO2_I0 — four PMIC "I" rails plus BUCK_BOOST1
-			 * on PMIC "B".  Only the latter exists in the base DTB
-			 * (vreg_bob1_e0); mahua.dtsi declares no pmic-id "I"
-			 * regulator set at all, so avdd/dovdd/dvdd cannot be
-			 * referenced yet.  devm_regulator_bulk_get() falls back
-			 * to dummy regulators, which keeps probe() working; the
-			 * three rails are instead brought up out of band by
-			 * `mahua-camera-pmic` (i2ctransfer on the PM8010 at
-			 * b94000.i2c 0x08), which is the zero-kernel-rebuild
-			 * path.  Describing PMIC "I" as a real regulator set
-			 * stays the clean long-term fix.
+			 * LDO4_I0, LDO2_I0.  BUCK_BOOST1 is `vreg_bob1_e0` in the
+			 * base DTB and `regulator-boot-on`; the three "I" rails
+			 * are LDO7/LDO4/LDO2 of the PM8010 described at &i2c5
+			 * below, so they are now real regulator supplies and the
+			 * sensor's own devm_regulator_bulk_get() does the
+			 * sequencing (no dummy regulators).  The phandles also
+			 * give the regulator core the probe ordering: ov08x40
+			 * -EPROBE_DEFERs until qcom_pm8008 has registered the
+			 * LDOs.
 			 */
 			ov08x40: camera@36 {
 				compatible = "ovti,ov08x40";
 				reg = <0x36>;
+
+				/* OV08X40 DOVDD 1.8 V / AVDD 2.8 V / DVDD 1.104 V,
+				 * i.e. PM8010 LDO4 / LDO7 / LDO2.
+				 */
+				dovdd-supply = <&vreg_cam_l4>;
+				avdd-supply = <&vreg_cam_l7>;
+				dvdd-supply = <&vreg_cam_l2>;
 
 				reset-gpios = <&tlmm 239 GPIO_ACTIVE_LOW>;
 
@@ -605,11 +615,12 @@
 	/* Shared camera power enable for both sensor slots (TLMMGPIO_V2 0x6A
 	 * in camf_res_qrd.bin and cami_res_qrd.bin): active high, and the
 	 * gate the PM8010 companion PMIC (b94000.i2c 0x08) sits behind.  A hog
-	 * rather than a consumer property because nothing in the DT owns it —
-	 * it must be asserted before the mahua-camera-pmic unit can talk to
-	 * 0x08 at all.  gpio106 is unused by the base DTB (gpio-ranges covers
-	 * 0..248; no consumer and no pinmux state references it) and is
-	 * deliberately *not* muxed to cci_i2c_scl here.
+	 * rather than a consumer property because nothing in the DT owns it,
+	 * and it has to be asserted before the PM8010 answers on the bus at
+	 * all (the qcom-pm8008 probe reads REVID from 0x08).  gpio106 is
+	 * unused by the base DTB (gpio-ranges covers 0..248; no consumer and
+	 * no pinmux state references it) and is deliberately *not* muxed to
+	 * cci_i2c_scl here.
 	 */
 	cam-pmic-en-hog {
 		gpio-hog;
@@ -720,11 +731,63 @@
 };
 
 /* ACPI \_SB.I2C6 = QUP_0_SE_5 (0xb94000, GPIO 20/21): hosts \_SB.PML0
- * (QCOM0FC6, camera companion PMIC "Leica #0" @ 0x08, 100 kHz). Enabled
- * without children first so we can verify 0x08/0x09 and read its chip ID
- * after driving shared camera-enable GPIO 106 high.
+ * (QCOM0FC6, camera companion PMIC "Leica #0" @ 0x08, 100 kHz).
+ *
+ * The PM8010 is a regulator-only PM8008 sibling with no interrupt line to
+ * the SoC, so it is bound as `qcom,pm8010` (patch 0015 in
+ * pkgs/linux-mahua/patches: qcom-pm8008 probe with client->irq == 0 skips
+ * the regmap IRQ chip, the qpnp-temp-alarm and the pm8008-gpio cells and
+ * only instantiates pm8008-regulator).  No `interrupts`/`interrupt-parent`
+ * property here on purpose — adding one would take the IRQ-ful path.
+ *
+ * pm8008-regulator looks for a `regulators` child node under *this* node and
+ * matches each LDO by node name (desc->of_match = "ldo2"/"ldo4"/"ldo7"), so
+ * the names below are load-bearing.  The MFD opens address+1 = 0x09 as its
+ * "secondary" regmap and that is the regmap the regulator cell uses, hence
+ * REVID 0x51 is read at 0x08 while the LDO VSET/ENABLE registers are at
+ * 0x09 (live: secondary REVID 0x41).
+ *
+ * Only the three rails this board uses are described; the driver registers
+ * all seven regardless (it iterates pm8008_reg_data[]), and the four
+ * undescribed ones simply have no DT init data.
  */
 &i2c5 {
 	status = "okay";
 	clock-frequency = <100000>;
+
+	/* Same as the base node, repeated only so dtc validates the child
+	 * against 1/0 cells instead of its overlay defaults.
+	 */
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	pm8010_0: pmic@8 {
+		compatible = "qcom,pm8010";
+		reg = <0x8>;
+
+		regulators {
+			/* DVDD of the OV08X40, on the NLD O range
+			 * (528000..1504000 uV, 8 mV step): 1104 mV = sel 72.
+			 */
+			vreg_cam_l2: ldo2 {
+				regulator-name = "vreg_cam_l2";
+				regulator-min-microvolt = <1104000>;
+				regulator-max-microvolt = <1104000>;
+			};
+
+			/* DOVDD, PLDO range 1504000..3400000 uV. */
+			vreg_cam_l4: ldo4 {
+				regulator-name = "vreg_cam_l4";
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+			};
+
+			/* AVDD, PLDO range 1504000..3400000 uV. */
+			vreg_cam_l7: ldo7 {
+				regulator-name = "vreg_cam_l7";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+		};
+	};
 };

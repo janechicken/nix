@@ -1,0 +1,121 @@
+From: Mahua Bring-up <mahua@local>
+Subject: [PATCH] mfd: qcom-pm8008: Support the IRQ-less PM8010 PMIC
+
+The Qualcomm PM8010 is a regulator-only sibling of the PM8008 (same SID
+layout, two I2C addresses, same LDO register map) that has no interrupt
+line routed to the SoC. On Kalambo/Mahua platforms it sits next to the
+primary PMIC and only needs its LDOs registered.
+
+pm8008_probe() currently unconditionally allocates an IRQ domain fwnode
+and calls devm_regmap_add_irq_chip_fwnode() with client->irq, which is 0
+for the PM8010, so probing fails before any sub-device is created. It
+also always instantiates the qpnp-temp-alarm and pm8008-gpio cells, both
+of which depend on the regmap IRQ domain.
+
+Add a "qcom,pm8010" compatible and split probe: keep the existing IRQ
+chip, GPIO drvdata and pm8008_cells path when client->irq is valid, and
+otherwise instantiate only the "pm8008-regulator" cell with a NULL IRQ
+domain. The regulator driver is IRQ-agnostic and tolerates a DT
+"regulators" subnode that only describes the LDOs in use.
+---
+ drivers/mfd/qcom-pm8008.c | 60 ++++++++++++++++++++++++++++-------------------
+ 1 file changed, 36 insertions(+), 24 deletions(-)
+
+diff --git a/drivers/mfd/qcom-pm8008.c b/drivers/mfd/qcom-pm8008.c
+--- a/drivers/mfd/qcom-pm8008.c
++++ b/drivers/mfd/qcom-pm8008.c
+@@ -183,6 +183,11 @@ static const struct mfd_cell pm8008_cells[] = {
+ 	MFD_CELL_NAME("pm8008-gpio"),
+ };
+ 
++/* PM8010 is a regulator-only sibling without an interrupt line to the SoC. */
++static const struct mfd_cell pm8008_reg_only_cells[] = {
++	MFD_CELL_NAME("pm8008-regulator"),
++};
++
+ static void devm_irq_domain_fwnode_release(void *data)
+ {
+ 	struct fwnode_handle *fwnode = data;
+@@ -192,13 +197,10 @@ static void devm_irq_domain_fwnode_release(void *data)
+ 
+ static int pm8008_probe(struct i2c_client *client)
+ {
+-	struct regmap_irq_chip_data *irq_data;
+ 	struct device *dev = &client->dev;
+ 	struct regmap *regmap, *regmap2;
+-	struct fwnode_handle *fwnode;
+ 	struct i2c_client *dummy;
+ 	struct gpio_desc *reset;
+-	char *name;
+ 	int ret;
+ 
+ 	dummy = devm_i2c_new_dummy_device(dev, client->adapter, client->addr + 1);
+@@ -231,37 +233,47 @@ static int pm8008_probe(struct i2c_client *client)
+ 	 */
+ 	usleep_range(1000, 2000);
+ 
+-	name = devm_kasprintf(dev, GFP_KERNEL, "%pOF-internal", dev->of_node);
+-	if (!name)
+-		return -ENOMEM;
++	if (client->irq) {
++		struct regmap_irq_chip_data *irq_data;
++		struct fwnode_handle *fwnode;
++		char *name;
+ 
+-	name = strreplace(name, '/', ':');
++		name = devm_kasprintf(dev, GFP_KERNEL, "%pOF-internal", dev->of_node);
++		if (!name)
++			return -ENOMEM;
+ 
+-	fwnode = irq_domain_alloc_named_fwnode(name);
+-	if (!fwnode)
+-		return -ENOMEM;
++		name = strreplace(name, '/', ':');
+ 
+-	ret = devm_add_action_or_reset(dev, devm_irq_domain_fwnode_release, fwnode);
+-	if (ret)
+-		return ret;
++		fwnode = irq_domain_alloc_named_fwnode(name);
++		if (!fwnode)
++			return -ENOMEM;
+ 
+-	ret = devm_regmap_add_irq_chip_fwnode(dev, fwnode, regmap, client->irq,
+-				IRQF_SHARED, 0, &pm8008_irq_chip, &irq_data);
+-	if (ret) {
+-		dev_err(dev, "failed to add IRQ chip: %d\n", ret);
+-		return ret;
+-	}
++		ret = devm_add_action_or_reset(dev, devm_irq_domain_fwnode_release, fwnode);
++		if (ret)
++			return ret;
++
++		ret = devm_regmap_add_irq_chip_fwnode(dev, fwnode, regmap, client->irq,
++					IRQF_SHARED, 0, &pm8008_irq_chip, &irq_data);
++		if (ret) {
++			dev_err(dev, "failed to add IRQ chip: %d\n", ret);
++			return ret;
++		}
+ 
+-	/* Needed by GPIO driver. */
+-	dev_set_drvdata(dev, regmap_irq_get_domain(irq_data));
++		/* Needed by GPIO driver. */
++		dev_set_drvdata(dev, regmap_irq_get_domain(irq_data));
++
++		return devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO, pm8008_cells,
++					ARRAY_SIZE(pm8008_cells), NULL, 0,
++					regmap_irq_get_domain(irq_data));
++	}
+ 
+-	return devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO, pm8008_cells,
+-				ARRAY_SIZE(pm8008_cells), NULL, 0,
+-				regmap_irq_get_domain(irq_data));
++	return devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO, pm8008_reg_only_cells,
++				ARRAY_SIZE(pm8008_reg_only_cells), NULL, 0, NULL);
+ }
+ 
+ static const struct of_device_id pm8008_match[] = {
+ 	{ .compatible = "qcom,pm8008", },
++	{ .compatible = "qcom,pm8010", },
+ 	{ },
+ };
+ MODULE_DEVICE_TABLE(of, pm8008_match);

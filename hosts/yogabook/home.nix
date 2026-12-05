@@ -60,6 +60,9 @@
     # (`hyprctl devices` -> Switches), not the usual "Lid Switch".
     lidSwitchName = "gpio-keys";
     vrr = 0;
+    # Blank the OLED after 3 min of inactivity (default 600 s) to cut idle
+    # display + DPU draw sooner; lock stays at the default 300 s.
+    idleDpmsTimeout = 180;
   };
 
   home.packages = with pkgs; [

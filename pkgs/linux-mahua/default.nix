@@ -75,6 +75,10 @@ buildLinux (
         name = "phy-qcom-eusb2-repeater-fix-smb-power-leakage";
         patch = ./patches/0014-phy-qcom-eusb2-repeater-fix-smb-power-leakage.patch;
       }
+      {
+        name = "mfd-qcom-pm8008-irq-less-pm8010";
+        patch = ./patches/0015-mfd-qcom-pm8008-support-irq-less-pm8010.patch;
+      }
     ];
 
     # Allow 7.4-rc3 Kconfig differences against nixpkgs common-config.nix
