@@ -69,6 +69,16 @@
   jujutsu,
   enableOpencode ? false,
   opencode,
+  # Node.js runtime for the features that shell out to a real `node` binary.
+  # Upstream's release builds are compiled executables (not `node`), so
+  # `resolveNodeExecutable` (`packages/shared/src/nodeRuntime.ts`) walks PATH for
+  # a `node` that is not itself and throws
+  # `NodeRuntimeUnavailableError` -> "<feature> requires Node.js" when it finds
+  # none. That covers the Antigravity provider (install/verify + the sign-in
+  # browser helper) and local device support / device automation. Upstream wants
+  # >= 22.19.0; nixpkgs' `nodejs` (24.x) satisfies it.
+  enableNodeRuntime ? true,
+  nodejs,
   # The resource monitor sidecar ships prebuilt inside the CLI tarball
   # (`resource-monitor/linux-<node arch>/t3-resource-monitor`).
   enableResourceMonitor ? true,
@@ -107,6 +117,7 @@ let
     ++ lib.optionals enableGitLab [ glab ]
     ++ lib.optionals enableJujutsu [ jujutsu ]
     ++ lib.optionals enableOpencode [ opencode ]
+    ++ lib.optionals enableNodeRuntime [ nodejs ]
     ++ extraRuntimePackages;
 
   wrapperArgs =

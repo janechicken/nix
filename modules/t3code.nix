@@ -18,6 +18,7 @@ let
     enableConnect = true;
     enableGitHub = true;
     enableGit = true;
+    enableNodeRuntime = true;
     enableResourceMonitor = true;
     extraRuntimePackages = piPackage;
   };
@@ -154,10 +155,16 @@ in
   # staying on the pinned nixpkgs means linux-mahua / mesa-mahua keep their
   # existing store paths (no rebuild).
   #
-  # Wrapper PATH: codex + gh + git (nixpkgs defaults) plus pi. Codex is kept
-  # even though the app currently has it disabled, so enabling the provider in
-  # the UI needs no rebuild. Claude / OpenCode / Cursor / jj / glab are left off
-  # — they are not used here.
+  # Wrapper PATH: codex + gh + git (nixpkgs defaults) plus nodejs and pi.
+  # Codex is kept even though the app currently has it disabled, so enabling the
+  # provider in the UI needs no rebuild. Claude / OpenCode / Cursor / jj / glab
+  # are left off — they are not used here.
+  #
+  # nodejs is required, not optional: upstream's release binaries are compiled
+  # executables, and the Antigravity provider (plus local device support) resolves
+  # a real `node` from PATH for its install/verify step and the sign-in browser
+  # helper. Without it the UI fails with "Antigravity requires Node.js". The
+  # headless `t3 serve` unit runs this same wrapper, so its PATH carries node too.
   #
   # The resource monitor sidecar stays enabled: it is the prebuilt Rust binary
   # shipped in the CLI tarball (`resource-monitor/linux-<arch>/`), and it feeds
