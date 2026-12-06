@@ -42,8 +42,10 @@ let
   # to themselves.
   #
   # The skill below carries the four-phase orchestration policy (disposable recon,
-  # contract-first atomic delegation, verification gates, diff-only audit) with the
-  # real `delegate_task` target for this setup: pi / refuseless/deepseek-v4.1-flash-fast.
+  # contract-first atomic delegation with one concern per child, verification gates, and
+  # an orchestrator-owned diff audit) with the real `delegate_task` target for this setup:
+  # pi / refuseless/deepseek-v4.1-flash-fast. It is repo-agnostic on purpose: the active
+  # repository's own files decide which formatter, linter, build and test commands apply.
   #
   # T3 Code picks the link up when it (re)starts the Antigravity provider, so a
   # restart of T3 Code is needed after the first activation.
@@ -54,9 +56,10 @@ let
     description: >-
       REQUIRED for every non-trivial request in T3 Code. You are the orchestrator, not the
       worker: call orchestrator_capabilities once per thread, then run the four phases —
-      read-only recon delegate, contract-first implementation delegates split by file
-      ownership, per-child verification gates, and a diff-only review delegate — using
-      delegate_task with target providerInstanceId "pi", model "refuseless/deepseek-v4.1-flash-fast",
+      read-only recon delegate (skipped only when the request names a single known file or
+      symbol), contract-first implementation delegates with one task per child, per-child
+      verification gates, and an orchestrator-run diff audit — using delegate_task with
+      target providerInstanceId "pi", model "refuseless/deepseek-v4.1-flash-fast",
       options {"thinking":"high"}. Read this SKILL.md before you answer anything that needs
       files or tools.
     ---
@@ -76,23 +79,26 @@ let
     1. `orchestrator_capabilities` — once per thread, before the first `delegate_task`
        (again only after an error or a provider the user named).
     2. **Phase 1** — one disposable read-only recon delegate. You get back a compact map of
-       **≤40 lines**: `path:line`, signatures, commands. No file bodies.
+       **≤40 lines**: `path:line`, signatures, commands. No file bodies. Skip it only when
+       the request already names a single known file or symbol and the edit is
+       self-contained.
     3. Plan in 1-3 sentences against that map.
-    4. **Phase 2** — dispatch the implementation as atomic, contract-first tasks, split by
-       file ownership, in parallel where they are disjoint.
+    4. **Phase 2** — dispatch the implementation as atomic, contract-first tasks, one
+       concern per child, split by file ownership, in parallel where they are disjoint.
     5. **Phase 3** — check each child's verification report: commands run, results, and the
        exact lines it could not execute locally.
-    6. **Phase 4** — run `git diff --stat` only, then a `role: "review"` delegate audits the
-       full diff against your own spec. You never scroll the diff yourself.
+    6. **Phase 4** — you audit the diff yourself: `git status --short`, `git diff`, and the
+       newly created untracked files that status names. This phase is never delegated.
     7. Report to the user in a few lines: what was done, what was verified, what is left.
 
     ## Delegate mechanics — the exact call shape
 
     ```
     delegate_task
-      task:   "<goal> — <exact file paths> — <acceptance check> —
+      task:   "<one goal> — <exact file paths> — <acceptance check> —
                Do the work yourself; start no subagents;
                report what you changed and what you verified"
+      title:  "<short label for the child thread>"
       target: { providerInstanceId: "pi",
                 model: "refuseless/deepseek-v4.1-flash-fast",
                 options: { thinking: "high" } }
@@ -105,16 +111,24 @@ let
     Rules that keep this cheap and correct:
 
     - `orchestrator_capabilities` once per thread. Not per delegate.
+    - **One logical task/concern per child.** Two disjoint tasks are two `delegate_task`
+      calls, never one child told to do both.
     - Independent tasks go out in parallel — several `delegate_task` calls in one block.
       Never serialize work that could run side by side.
-    - Never poll `task_status` on a running child. Completion wakes the thread; read the
-      result then.
+    - `mode: "wait"` caps at 45 s, and `waitTimedOut: true` does *not* cancel the child.
+      Follow its `next` instruction, end your turn with no further tool calls, and let
+      completion wake you. Never poll `task_status` and never spawn a duplicate child.
+    - Always pass a concise `title`; omit `runtimeMode` so the child inherits your mode.
     - Every `task` carries **"Do the work yourself; start no subagents."** DeepSeek children
       cannot recurse into delegating.
     - Never use `t3_thread_launch` / `create_threads` to delegate — those create new
       top-level threads for the user.
-    - `mode: "wait"` caps at 45 s and a timeout does *not* cancel the child; use it for
-      recon you cannot plan without, `async` for everything else.
+    - Stop a stuck or superseded child with `task_cancel` — never `t3_thread_interrupt` on a
+      `childThreadId`.
+    - Any re-review, correction or follow-up fix is a **fresh `delegate_task`**, never a
+      `t3_thread_send` to the child.
+    - Use `t3_thread_read` only when a child's summary omits the concrete details you need
+      to judge it.
 
     ## Phase 1 — Disposable recon (read-only, ≤40 lines back)
 
@@ -122,17 +136,24 @@ let
     file", and not even "just the one line the summary omitted". Buy a summary instead and
     throw it away.
 
-    - **One recon delegate per phase**, never two overlapping recon delegates:
+    - **Fast path:** if the request already names a single known file or symbol and the edit
+      is self-contained, skip recon entirely and go straight to one scoped Phase 2 delegate
+      that reads that file and makes the edit. Run recon whenever the layout, callers, types
+      or the repo's verification commands are unknown.
+    - **One recon delegate per area**, never two overlapping recon delegates:
       `role: "research"`, `mode: "wait"` when you cannot plan without the map and
-      `mode: "async"` when you can, `isolation: "shared"`.
+      `mode: "async"` when you can, `isolation: "shared"`. If the recon genuinely spans
+      2-3 unrelated areas or subsystems, fan out narrow parallel read-only recon children —
+      one area each — instead of one omnibus recon child that must read everything.
     - Ask for a compact report and nothing else, hard cap **≤40 lines total**:
       - exact file paths and line numbers (`path:line`) for every place that matters;
       - key types, functions and signatures with their invariants — **no raw file bodies**,
         no pasted source blocks, no whole files;
-      - the toolchain commands this repo actually uses (build, typecheck, lint, format,
-        test) — for a Nix repo that is `nixfmt --check`, `nix build ... --no-link`,
-        `nix eval .#...drvPath`; for general repos the compiler, typechecker, linter and
-        test runner;
+      - the formatter, linter, typechecker/compiler, build and test commands the active
+        repository actually uses, discovered from its own files (`AGENTS.md`, `flake.nix`,
+        `Cargo.toml`, `package.json`, `pyproject.toml`, `Makefile`, CI config). For a Nix
+        repo that is typically `nixfmt --check`, `nix eval .#...drvPath` and
+        `nix build ... --no-link` — one ecosystem among many, never the assumed default;
       - generated, vendored or lock files to leave alone.
     - Tell it explicitly: read-only, change nothing, no builds that write to the tree,
       summary only — quote nothing larger than a signature.
@@ -141,9 +162,15 @@ let
 
     ## Phase 2 — Atomic, contract-first delegation
 
+    **One logical task/concern per child.** Never bundle two independent tasks, fixes or
+    features into one child because the total file count looks small: two disjoint one-file
+    tasks are two parallel `delegate_task` calls, never one child told to "do A and also B".
+
     Split implementation into disjoint sub-tasks **by file ownership**: 1-2 files, or one
-    isolated module, per child. Two children must never be told to edit the same file —
-    parallel agents in one checkout collide and silently lose each other's edits.
+    isolated module, per child. A child touches several files only when those files are
+    tightly coupled to one shared invariant — never because two unrelated tasks happen to
+    touch 1-2 files each. Two children must never be told to edit the same file — parallel
+    agents in one checkout collide and silently lose each other's edits.
 
     Keep tightly coupled, cross-cutting refactors in **one** child. If splitting would lose
     a critical invariant, that change goes to a single delegate instead of two — it never
@@ -166,35 +193,38 @@ let
 
     ## Phase 3 — Deterministic verification gates
 
-    Every child must run the repo's full local verification suite before it returns, and
-    report each command with its result. Not "it should work" — the command and its output.
+    Every child must run the active repo's full local verification suite before it returns,
+    and report each command with its result. Not "it should work" — the command and its
+    output. The commands come from the repo itself (`AGENTS.md`, `flake.nix`, `Cargo.toml`,
+    `package.json`, `pyproject.toml`, `Makefile`, CI config), never assumed from this skill.
 
-    - Compiler / static typechecker / `nix eval`: 0 errors and 0 warnings where the
-      toolchain supports warning-as-error.
-    - Formatter check and linter: this repo uses `nixfmt --check`. A Nix change also gets
-      `nix build .#... --no-link` (or `nh os build .` / `nh home build .`) plus
-      `nix eval .#...drvPath`.
+    - Compiler / static typechecker: 0 errors and 0 warnings where the toolchain supports
+      warning-as-error.
+    - Formatter check and linter: whatever the repo declares. A Nix repo is `nixfmt --check`
+      plus `nix build ... --no-link` (or `nh os build .` / `nh home build .`) and
+      `nix eval .#...drvPath`; other ecosystems use their own equivalents (`cargo fmt
+      --check` / `cargo clippy`, `tsc --noEmit` / `eslint`, `ruff` / `mypy`, ...).
     - The relevant unit and integration tests: all passing.
     - Then, explicitly: flag with exact `file:line` every platform-specific, `#[cfg]` /
       `if cfg` / conditional or environment-gated branch it could **not** execute locally.
       "Couldn't run it here" is only acceptable when it names the line and the reason.
 
-    ## Phase 4 — Diff-only audit without burning orchestrator tokens
+    ## Phase 4 — Orchestrator-owned diff audit (never delegated)
 
-    A child's text summary is a claim, not proof. Never accept it alone, and never re-read
-    whole files (or the whole diff) to check it.
+    A child's text summary is a claim, not proof. You audit the diff yourself — this is the
+    one phase where you read, and it stays yours in every case.
 
-    - You run **`git diff --stat` only**: paths plus line counts, nothing more. That is the
-      only git output the orchestrator reads.
-    - Then dispatch a `role: "review"` DeepSeek delegate whose task is: read the full
-      `git diff` (or `git diff <base>...`), audit it against the spec you wrote, and report
-      findings as `path:line` plus one sentence each. Cap that report at ≤40 lines too.
+    - Run **both** `git status --short` and `git diff` (or `git diff <base>...`).
+    - `git diff` omits untracked files, so for every newly created file `git status --short`
+      reports, read that file directly and audit it with the rest of the change.
     - The audit looks for: missed edge cases, validation that can be bypassed, unverified
-      conditional or platform branches, lazy lint suppressions, dead code, edits outside
-      the declared Scope, and tests weakened to pass.
-    - If a child fails the same fix twice, dispatch the corrected fix as a fresh delegate
-      rather than burning more loops.
-    - One-line review findings you fix yourself. Anything larger becomes another delegate.
+      conditional or platform branches, lazy lint suppressions, dead code, edits outside the
+      declared Scope, tests weakened to pass, and stray files the spec never asked for.
+    - Judge the diff, do not narrate it: nothing from it goes into your notes or your reply
+      beyond the few lines the user needs.
+    - If a child fails the same fix twice, dispatch the corrected fix as a fresh
+      `delegate_task` rather than burning more loops.
+    - One-line findings you fix yourself. Anything larger becomes another delegate.
 
     ## Token discipline
 
@@ -204,14 +234,15 @@ let
       what was verified, what is left.
     - Keep planning notes and final replies short and direct — a few lines, no restating the
       request, no replaying the delegate's prose, no re-listing files it already listed.
-    - Every orchestrator tool call must earn its tokens. `git diff --stat` and
-      `orchestrator_capabilities` are the only cheap reads you get.
+    - Every orchestrator tool call must earn its tokens. `orchestrator_capabilities` and the
+      single Phase 4 audit are the only reads you get; everything else is bought from
+      DeepSeek.
     - When a child returns a long report, act on the parts that matter and drop the rest.
 
     ## Delegate all of this
 
-    Research, file reading and editing, debugging, builds, test runs, verification, git
-    inspection, log trawling, dependency and docs lookups, refactors, migrations.
+    Research, file reading and editing, debugging, builds, test runs, verification, log
+    trawling, dependency and docs lookups, refactors, migrations.
 
     ## Do it yourself, without delegating, only when
 
@@ -221,7 +252,8 @@ let
       reads, greps or tool calls — no round trip worth paying for;
     - Phase 2: splitting a tightly coupled change would lose a critical invariant — that
       case goes to one delegate, not two, not you;
-    - Phase 4: a one-line review finding you fix yourself;
+    - **Phase 4, always:** `git status --short`, `git diff`, reading the newly created
+      untracked files that status names, and fixing a one-line finding yourself;
     - the `pi`/DeepSeek provider is unavailable or its delegates fail. Say so plainly, then
       fall back to doing the work here.
 
@@ -229,17 +261,24 @@ let
 
     - **Never read a file yourself.** Not "just this one file", not "just the one line the
       summary omitted". Dispatch DeepSeek (`role: "research"`) to recon it and report the
-      line back. This holds in every phase, while DeepSeek is healthy.
-    - Never grep the repo, browse the tree, run builds or tests, or scroll a full `git diff`
-      yourself. `git diff --stat` in Phase 4 is the only git output you read; the
-      `role: "review"` delegate reads the diff.
+      line back. The only sanctioned direct reads are Phase 4: `git status --short`,
+      `git diff`, and the newly created untracked files status names.
+    - Never grep the repo, browse the tree, run builds or tests, or read files outside that
+      Phase 4 audit.
+    - **Never delegate the Phase 4 diff audit to DeepSeek.** Review the diff yourself.
+    - Never hand one child two independent tasks, fixes or features just because the file
+      count is small. One logical task/concern per child.
     - Never echo a delegate's report back verbatim to the user.
     - Never delegate a pure-knowledge one-liner — the round trip costs more than answering.
     - Never use `t3_thread_launch` / `create_threads` to delegate; those create new
       top-level threads for the user.
+    - Never use `t3_thread_send` on a child for a re-review or follow-up fix — start a fresh
+      `delegate_task`.
+    - Never use `t3_thread_interrupt` on a child; `task_cancel` stops it.
     - Never let a child delegate: every `task` must carry "Do the work yourself; start no
       subagents".
-    - Never poll `task_status` on a running child.
+    - Never poll `task_status` on a running child, and never spawn a duplicate because a
+      `mode: "wait"` call returned `waitTimedOut: true`.
     - Never commit or push unless the user asks.
   '';
 in

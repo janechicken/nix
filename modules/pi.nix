@@ -68,8 +68,8 @@ in
     ];
 
     settings = {
-      defaultProvider = "crowllm";
-      defaultModel = "deepseek-ai/deepseek-v4.1-flash-1017";
+      defaultProvider = "refuseless";
+      defaultModel = "deepseek-v4.1-flash-fast";
       hideThinkingBlock = true;
       compaction = {
         enabled = true;

@@ -107,8 +107,8 @@ const COMPAT: ModelCompat = {
 
 /** Verified shelf models (maxTokens capped to 32768 so CrowLLM pre-auth holds stay small). */
 const SEED: ProviderModel[] = [
-  // Primary model: the `deepseek-ai/` namespaced id (still published in
-  // GET /v1/models) and the default in modules/pi.nix + modules/antigravity.nix.
+  // Primary CrowLLM model: the `deepseek-ai/` namespaced id (still published in
+  // GET /v1/models).
   {
     id: "deepseek-ai/deepseek-v4.1-flash-1017",
     name: "DeepSeek V4.1 Flash 1017 (deepseek-ai)",
