@@ -2,7 +2,8 @@
 /*
  * Lenovo Yoga Slim 7 14Q8Y11 (83QR, Snapdragon X2 Plus / Mahua) —
  * SoC-level camera subsystem: CAMSS + CSIPHY0/4 + CCI0/1 + TLMM pins, plus
- * the front RGB sensor (OmniVision OV08X40) on CSIPHY4 / MCLK4 / CCI0.
+ * the front RGB sensor (OmniVision OV08X40) on CSIPHY4 / MCLK4 /
+ * CCI0 master 1 (i2c-bus@1, TLMM gpio103/104).
  *
  * Upstream 7.4-rc3 has no camera nodes in glymur.dtsi / mahua.dtsi (the
  * platform DTs stop at camcc), so this overlay supplies the whole SoC side.
@@ -508,15 +509,27 @@
 
 		power-domains = <&camcc CAM_CC_TITAN_TOP_GDSC>;
 
-		pinctrl-0 = <&cci0_default>;
-		pinctrl-1 = <&cci0_sleep>;
+		/* The CCI driver only knows "default"/"sleep", so both masters'
+		 * pin states are packed into the two instance-level entries.
+		 */
+		pinctrl-0 = <&cci0_default &cci0_i2c1_default>;
+		pinctrl-1 = <&cci0_sleep &cci0_i2c1_sleep>;
 		pinctrl-names = "default", "sleep";
 
 		#address-cells = <1>;
 		#size-cells = <0>;
 
+		/* Master 0: TLMM gpio101 (SDA) / gpio102 (SCL). */
 		cci0_i2c0: i2c-bus@0 {
 			reg = <0>;
+			clock-frequency = <400000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		/* Master 1: TLMM gpio103 (SDA) / gpio104 (SCL). */
+		cci0_i2c1: i2c-bus@1 {
+			reg = <1>;
 			clock-frequency = <400000>;
 			#address-cells = <1>;
 			#size-cells = <0>;
@@ -593,9 +606,11 @@
 
 		power-domains = <&camcc CAM_CC_TITAN_TOP_GDSC>;
 
-		pinctrl-0 = <&cci1_default>;
-		pinctrl-1 = <&cci1_sleep>;
-		pinctrl-names = "default", "sleep";
+		/* CCI1 master 0 would need TLMM gpio105/gpio106, but gpio106 is
+		 * the camera PMIC enable (see &tlmm cam-pmic-en-hog), so this
+		 * instance has no usable bus: disabled, no pin states.
+		 */
+		status = "disabled";
 
 		#address-cells = <1>;
 		#size-cells = <0>;
@@ -617,11 +632,15 @@
  *   cci_i2c_scl = gpio102, 104, 106
  *   cam_mclk    = gpio96..99
  *   cam_asc_mclk4 = gpio100
- * CCI0 -> 101/102, CCI1 -> 103/104; 105/106 belong to a third CCI bus that
- * Glymur does not expose (no cci@ac14000 block in _SB.CAMP). The camera module
- * repurposes gpio106 as a shared plain-GPIO enable line (TLMMGPIO_V2 0x6A in
- * both the front and the aux sensor resource blobs), so it is deliberately not
- * muxed to cci_i2c_scl here.
+ * Each CCI instance drives *two* i2c buses, one per pin pair, exactly like the
+ * reference sm8550/sm8650 ac15000/ac16000 layout:
+ *   gpio101/102 -> cci0 / i2c-bus@0  (unused here)
+ *   gpio103/104 -> cci0 / i2c-bus@1  (OV08X40, this board)
+ *   gpio105/106 -> cci1 / i2c-bus@0  (unusable: gpio106 is cam-pmic-en)
+ * The camera module repurposes gpio106 as a shared plain-GPIO enable line
+ * (TLMMGPIO_V2 0x6A in both the front and the aux sensor resource blobs), so
+ * it is deliberately not muxed to cci_i2c_scl here; that pin conflict is why
+ * cci1 is not enabled.
  *
  * MCLK4 lives on the dedicated camera-ASC pin gpio100 and is claimed by the
  * ov08x40 node above; the other MCLK states stay unreferenced until their
@@ -677,15 +696,16 @@
 		};
 	};
 
-	cci1_default: cci1-default-state {
-		cci1-sda-pins {
+	/* CCI0 master 1 (i2c-bus@1): gpio103/104. */
+	cci0_i2c1_default: cci0-i2c1-default-state {
+		cci0-i2c1-sda-pins {
 			pins = "gpio103";
 			function = "cci_i2c_sda";
 			drive-strength = <2>;
 			bias-pull-up;
 		};
 
-		cci1-scl-pins {
+		cci0-i2c1-scl-pins {
 			pins = "gpio104";
 			function = "cci_i2c_scl";
 			drive-strength = <2>;
@@ -693,15 +713,15 @@
 		};
 	};
 
-	cci1_sleep: cci1-sleep-state {
-		cci1-sda-pins {
+	cci0_i2c1_sleep: cci0-i2c1-sleep-state {
+		cci0-i2c1-sda-pins {
 			pins = "gpio103";
 			function = "gpio";
 			drive-strength = <2>;
 			bias-pull-down;
 		};
 
-		cci1-scl-pins {
+		cci0-i2c1-scl-pins {
 			pins = "gpio104";
 			function = "gpio";
 			drive-strength = <2>;

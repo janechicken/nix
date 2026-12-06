@@ -79,8 +79,11 @@ Idle (well over 5 s) → play: must come back clean, no `-61`/`-ENODATA` dropout
   `qsh_camera_ov08x_2.json`'s `slave_config 16`), and the PMIC's own LDO inputs
   (`vdd-l1-l2`/`vdd-l3-l4`/`vdd-l7`) wired to `vreg_bob1_e0`, the
   `BUCK_BOOST1_B_E0` parent rail named by `CAMF_RES_QRD.bin`.
-  `systemd.services.mahua-camera-pmic` is deleted. Nothing left to
-  do here except the §1 reboot check.
+  `systemd.services.mahua-camera-pmic` is deleted. The sensor sits on
+  `cci0`/`i2c-bus@1` = TLMM `gpio103`/`gpio104` (`cci0` master 1, matching the
+  `sm8550`/`sm8650` `ac15000` pin layout); `cci@ac16000` is `status = "disabled"`
+  because `cci1` master 0 (`gpio105/106`) collides with the `cam-pmic-en` hog on
+  `gpio106`. Nothing left to do here except the §1 reboot check.
 - **Aux IR / presence camera** (`st,vd55g0` on CSIPHY0 `phy@ace4000`,
   `cam_cc_mclk0_clk`, reset GPIO 109, `LDO1/3/4`): no mainline driver in
   7.4-rc3 (only `st-vd55g1`/`vd55g4`/`vd65g4`). `phy@ace4000` stays
