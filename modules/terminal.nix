@@ -6,7 +6,7 @@
     settings = {
       confirm_os_window_close = 0;
       enable_audio_bell = false;
-      background_opacity = "0.78";
+      background_opacity = "0.60";
       dynamic_background_opacity = true;
       # Colors for the terminal
       color0 = "#111111"; # Normal black
