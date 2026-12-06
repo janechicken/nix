@@ -1,18 +1,23 @@
 # Home Manager module for Hyprland (0.57+ Lua config) matching the AwesomeWM
 # look & feel (dotfiles/awesome/rc.lua + mytheme.lua + picom.conf + rofi/simple.rasi):
 #   - Pure #000000 OLED wallpaper, #111111 surfaces, #875fff purple focus, #d7ff5f urgent
-#   - Subtle 6px rounding + crisp 150-180 ms micro-animations (`speed` is in
-#     deciseconds); blur stays off (OLED power) and the wallpaper stays #000000
-#   - 3px borders, 5px inner / 10px outer gaps, subtle shadows
-#   - Top Waybar mirroring Awesome's wibar (tags 1-9, layout box, tasklist,
-#     tray, net, battery, mem, clock); the tasklist is a socket2-driven
-#     `cffi/taskbar` (focused workspace only, visible *and* minimized windows,
-#     width-bounded) and the layout box a clickable `custom/layout`
-#     (`[master]` / `[dwindle]`); the battery is a long-running `custom/battery`
-#     script that reports the charging protocol (`PD` / `PPS` / `QC` / `AC` /
-#     `USB` / `WLS`) next to a Nerd Font level ramp, on any laptop, and hides
-#     itself when the machine has no battery
-#   - AwesomeWM keybinds, master (tile, default) <-> dwindle (spiral) toggle, sloppy focus
+#   - Soft 10px rounding + crisp 150-180 ms micro-animations (`speed` is in
+#     deciseconds) and the wallpaper stays #000000; compositor blur is tied to
+#     `custom.hyprland.liquidGlass` (on by default, off = no blur at all, i.e.
+#     the old OLED-power behaviour), where the SwayOSD popup and the Quickshell
+#     tray card become frosted translucent glass; Waybar and SwayNC stay opaque
+#     #111111
+#   - 2px gradient borders, 5px inner / 10px outer gaps, soft shadows
+#   - Top Waybar with three blocks: a `custom/tray` pop-out trigger + clock on
+#     the left, the occupied tags as a compact centered pill switcher, and net,
+#     bluetooth, volume, battery, bell on the right (clean Nerd Font icons, no
+#     `[ ]` brackets); the bar itself is opaque #111111, has
+#     no tasklist, no layout box and no inline tray (the tray icons live in a
+#     separate Quickshell card that `custom/tray` toggles); the battery is a
+#     long-running `custom/battery` script that reports the charging protocol
+#     (`PD` / `PPS` / `QC` / `AC` / `USB` / `WLS`) next to a Nerd Font level
+#     ramp, on any laptop, and hides itself when the machine has no battery
+#   - AwesomeWM keybinds, master (tile) as the only window layout, sloppy focus
 #   - One independent 1-9 workspace block per configured monitor (1-9 on the
 #     first, 10-18 on the second, ...) so the two monitors' workspaces are
 #     *not* linked: SUPER+1..9, SUPER+Left/Right and the Waybar scroll switch a
@@ -23,10 +28,9 @@
 #     is XWayland's `xrandr --primary`
 #   - grim + slurp + satty screenshots (Print = monitor, CTRL+Print = region,
 #     SHIFT+Print = monitor straight into satty)
-#   - hyprbars titlebars on floating windows only (AwesomeWM draws them on floats)
 #   - Window minimize/restore via the hidden special:minimized workspace, tagged
-#     per originating workspace (`minimized-ws-<N>`) so the taskbar can list a
-#     workspace's minimized windows; keyboard + mouse resizing (resizeactive on
+#     per originating workspace (`minimized-ws-<N>`) so a workspace's restore
+#     bind gets its own windows back; keyboard + mouse resizing (resizeactive on
 #     tiled and floating windows)
 #   - Swaync notifications + control center (its `swaync-client -swb` state drives
 #     the Waybar bell), SwayOSD volume/brightness/caps-lock OSD, Hyprsunset night
@@ -37,7 +41,7 @@
 # byte-identical so the two machines look and behave the same. Only these
 # hardware facts differ:
 #   monitors / primaryMonitor / isLaptop / batteryName / vrr / idleLockTimeout /
-#   idleDpmsTimeout
+#   idleDpmsTimeout / liquidGlass
 {
   config,
   lib,
@@ -645,8 +649,10 @@ let
   swayosdStyle = pkgs.writeText "swayosd-style.css" ''
     window#osd {
       border-radius: 6px;
-      border: 1px solid #875fff;
-      background: #111111;
+      /* liquid glass: translucent body so the `liquid-glass-layers` blur rule
+         (namespace `swayosd`) has something to blur behind it. */
+      border: 1px solid ${if cfg.liquidGlass then "rgba(135, 95, 255, 0.75)" else "#875fff"};
+      background: ${if cfg.liquidGlass then "rgba(17, 17, 17, 0.60)" else "#111111"};
     }
 
     window#osd #container {
@@ -671,7 +677,7 @@ let
       min-height: inherit;
       border-radius: inherit;
       border: none;
-      background: #2a2a2a;
+      background: ${if cfg.liquidGlass then "rgba(42, 42, 42, 0.65)" else "#2a2a2a"};
     }
 
     window#osd progress,
@@ -683,128 +689,6 @@ let
     }
   '';
 
-  # Waybar active-workspace taskbar (CFFI GTK3 module): Waybar 0.16's built-in
-  # wlr/taskbar cannot filter by Hyprland workspace, while custom/* modules
-  # cannot render real per-app GTK icons. This small CFFI shared library listens
-  # on Hyprland's `.socket2.sock` (no polling), shows only mapped windows on the
-  # focused workspace with their real .desktop / icon-theme app icons, focuses a
-  # window on click, and caps its own width from the monitor's logical width so
-  # workspaces and tray/clock can never be pushed off-screen.
-  waybarHyprTaskbar = pkgs.callPackage ../pkgs/waybar-hypr-taskbar { };
-
-  # Waybar layout indicator: `[master]` / `[dwindle]` next to the workspaces,
-  # `toggle` flips the layout and re-runs every `signal = 8` Waybar module.
-  layoutScript = pkgs.writers.writePython3 "hypr-layout" { } ''
-    """Waybar layout indicator for Hyprland 0.57 (Lua config).
-
-    `hypr-layout` prints the active workspace's tiling layout as Waybar JSON
-    (`[master]` / `[dwindle]`); `hypr-layout toggle` flips master <-> dwindle and
-    re-runs every `signal = 8` Waybar module (SIGRTMIN+8) so the label updates
-    instantly. Also invoked by the SUPER+Space bind in hyprland.lua.
-    """
-
-    import json
-    import os
-    import socket
-    import subprocess
-    import sys
-
-    SIGNAL = "RTMIN+8"
-    PKILL = "${pkgs.procps}/bin/pkill"
-
-
-    def socket_path():
-        runtime = os.environ.get("XDG_RUNTIME_DIR") or "/run/user/%d" % os.getuid()
-        base = os.path.join(runtime, "hypr")
-        sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
-        if sig:
-            return os.path.join(base, sig, ".socket.sock")
-        try:
-            candidates = [os.path.join(base, e) for e in os.listdir(base)]
-        except OSError:
-            candidates = []
-        candidates = [c for c in candidates if os.path.isdir(c)]
-        if not candidates:
-            return os.path.join(base, "missing", ".socket.sock")
-        return os.path.join(max(candidates, key=os.path.getmtime), ".socket.sock")
-
-
-    def request(command):
-        """One request/response round trip on the Hyprland command socket."""
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(2.0)
-        try:
-            sock.connect(socket_path())
-            sock.sendall(command.encode("utf-8", "replace"))
-            chunks = []
-            while True:
-                chunk = sock.recv(65536)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-            return b"".join(chunks).decode("utf-8", "replace").strip()
-        finally:
-            sock.close()
-
-
-    def current_layout():
-        try:
-            workspace = json.loads(request("j/activeworkspace"))
-            layout = workspace.get("tiledLayout") or workspace.get("tiled_layout")
-            if layout:
-                return layout
-        except Exception:  # noqa: BLE001 - fall through to the option query
-            pass
-        try:
-            option = json.loads(request("j/getoption general:layout"))
-            return option.get("str") or "master"
-        except Exception:  # noqa: BLE001
-            return "master"
-
-
-    def set_layout(layout):
-        request('eval hl.config({ general = { layout = "%s" } })' % layout)
-
-
-    def refresh_bar():
-        subprocess.run([PKILL, "-" + SIGNAL, "waybar"], check=False)
-
-
-    def main(argv):
-        if len(argv) > 1 and argv[1] == "toggle":
-            layout = current_layout()
-            set_layout("master" if layout == "dwindle" else "dwindle")
-            refresh_bar()
-            return 0
-
-        layout = current_layout()
-        other = "dwindle" if layout == "master" else "master"
-        tooltip = "Layout: %s\nClick: switch to %s\nSUPER+Space: toggle" % (
-            layout,
-            other,
-        )
-        sys.stdout.write(
-            json.dumps(
-                {
-                    "text": "[%s]" % layout,
-                    "tooltip": tooltip,
-                    "class": layout,
-                    "alt": layout,
-                }
-            )
-            + "\n"
-        )
-        sys.stdout.flush()
-        return 0
-
-
-    if __name__ == "__main__":
-        try:
-            sys.exit(main(sys.argv))
-        except (BrokenPipeError, KeyboardInterrupt):
-            sys.exit(0)
-  '';
-
   # Waybar battery module (`custom/battery`): one self-contained Python script
   # (stdlib only) that auto-discovers every `/sys/class/power_supply` device, so
   # the same code drives `BAT0`/`AC`/`ucsi-source-psy-*` on an Intel/AMD laptop
@@ -814,18 +698,20 @@ let
   # the leading glyph is the Material Design battery / charging-battery ramp,
   # elided here for readability:
   #
-  #   [ 59% 16.5W 2h30m] discharging: ramp + level + live draw + runtime left
-  #   [ 59% 16.5W]       ... runtime unknown, or draw below 0.05 W (no `0.0W`)
-  #   [PD 59% +18.2W 1h12m] USB-PD, >= 5.5 V or >= 15 W  (class: fast-charging)
-  #   [PPS 59% +30.1W 42m]  USB-PD PPS                   (class: fast-charging)
-  #   [PD5 59% +7.5W]   USB-PD negotiated at 5 V (slow charger)
-  #   [QC 59% +15.0W]   Quick Charge / vendor fast charge, non-PD
-  #   [AC 59% +45.0W]   mains / DCP / CDP wall charger
-  #   [USB 59% +2.5W]   SDP or plain 5 V USB port (slow)
-  #   [WLS 59% +5.0W]   wireless charging
-  #   [ PD 100%] plugged in, full   /  [ 80%] plugged in, not charging
-  #   (watts are the battery's own draw; the time-to-full part only appears
-  #   while charging and when the estimate is plausible)
+  #   <glyph> 59% 16.5W 2h30m  discharging: ramp + level + live draw + runtime left
+  #   <glyph> 59% 16.5W        ... runtime unknown, or draw below 0.05 W (no `0.0W`)
+  #   <glyph> PD 59% +18.2W 1h12m  USB-PD, >= 5.5 V or >= 15 W  (class: fast-charging)
+  #   <glyph> PPS 59% +30.1W 42m   USB-PD PPS                   (class: fast-charging)
+  #   <glyph> PD5 59% +7.5W    USB-PD negotiated at 5 V (slow charger)
+  #   <glyph> QC 59% +15.0W    Quick Charge / vendor fast charge, non-PD
+  #   <glyph> AC 59% +45.0W    mains / DCP / CDP wall charger
+  #   <glyph> USB 59% +2.5W    SDP or plain 5 V USB port (slow)
+  #   <glyph> WLS 59% +5.0W    wireless charging
+  #   <glyph> PD 100%          plugged in, full   /  <glyph> 80% plugged in, not charging
+  #   (no `[ ]` brackets: the module is a clean glyph + text run like the rest
+  #   of the right-hand bar block; watts are the battery's own draw and the
+  #   time-to-full part only appears while charging and when the estimate is
+  #   plausible)
   #
   # Tooltip: status, protocol (incl. PD revision + PPS capability), charger V/A
   # and negotiated watts, battery power, time to full/empty, health, cycles,
@@ -850,22 +736,22 @@ let
     `ucsi-source-psy-pmic_glink.ucsi.*` on the Snapdragon X2. No battery -> empty
     `text`, which Waybar 0.16 hides (`hide-empty-text` / empty formatted text).
 
-    Bar text (`[...]` matches the rest of the bar):
-        [ 59% 16.5W 2h30m]  discharging: Nerd Font battery ramp glyph,
+    Bar text (a clean glyph + text run, no `[ ]` brackets):
+        <glyph> 59% 16.5W 2h30m  discharging: Nerd Font battery ramp glyph,
                       capacity, live draw in watts and the remaining runtime
                       (`42m` below 1 h). Each part is dropped when unknown, and
                       a draw under 0.05 W is not shown (no bogus `0.0W`).
-        [PD 59% +18.2W 1h12m]  USB-PD charging, >= 5.5 V or >= 15 W (fast):
+        <glyph> PD 59% +18.2W 1h12m  USB-PD charging, >= 5.5 V or >= 15 W (fast):
                       charging ramp glyph, protocol tag, capacity, signed draw
                       and time to full
-        [PPS 59% +30.1W 42m]   USB-PD PPS charging (fast)
-        [PD5 59% +7.5W]       USB-PD at 5 V (slow charger)
-        [QC 59% +15.0W]       Quick Charge / vendor fast charge (non-PD)
-        [AC 59% +45.0W]       mains / DCP / CDP wall charger
-        [USB 59% +2.5W]       SDP / plain 5 V USB port (slow)
-        [WLS 59% +5.0W]       wireless charging
-        [ PD 100%]            plugged in, full (tag = negotiated protocol)
-        [ 80%]                plugged in, not charging (charge threshold)
+        <glyph> PPS 59% +30.1W 42m   USB-PD PPS charging (fast)
+        <glyph> PD5 59% +7.5W       USB-PD at 5 V (slow charger)
+        <glyph> QC 59% +15.0W       Quick Charge / vendor fast charge (non-PD)
+        <glyph> AC 59% +45.0W       mains / DCP / CDP wall charger
+        <glyph> USB 59% +2.5W       SDP / plain 5 V USB port (slow)
+        <glyph> WLS 59% +5.0W       wireless charging
+        <glyph> PD 100%            plugged in, full (tag = negotiated protocol)
+        <glyph> 80%                plugged in, not charging (charge threshold)
 
     Watts come from the battery's own `power_now` (microwatts), falling back to
     `current_now` * `voltage_now` (microamps * microvolts / 1e12) when the driver
@@ -1342,7 +1228,7 @@ let
             head = PLUG_GLYPH + tag
         else:
             head = discharge_glyph(capacity)
-        text = "[%s]" % " ".join(
+        text = " ".join(
             part for part in (head, percent, watts, eta, fill) if part
         )
 
@@ -1709,28 +1595,12 @@ let
     ) monitorBases
     + " }";
 
-  # Waybar 0.16 `hyprland/workspaces`: keys are output names and a non-empty
-  # array value is the list of workspace *selectors* to always show on that
-  # output (src/modules/hyprland/workspaces.cpp:
-  # loadPersistentWorkspacesFromConfig -> `workspace.asString()`), so the names
-  # match `hl.workspace_rule` exactly and do not depend on Hyprland's runtime
-  # monitor id. Never emit an empty array: Waybar reads that as "a workspace
-  # named after the key, on every monitor".
-  #
-  # There is deliberately no `"*"` fallback any more. An int value expands to
-  # `id * workspaceCount + 1..` on that monitor (Hyprland's runtime monitor id),
-  # which cannot express the block an *unconfigured* hot-plugged output gets
-  # (see `focused_base`), so a `"*"` entry could hand out another monitor's
-  # workspace ids and make its bar buttons switch the wrong monitor. Without it
-  # an unconfigured output simply lists the workspaces it actually has (Waybar
-  # filters per monitor: `all-outputs` is off), and every click dispatches a
-  # workspace that lives on that monitor.
-  persistentWorkspaces = lib.listToAttrs (
-    lib.imap0 (idx: m: {
-      name = m.output;
-      value = map toString (lib.range (idx * workspaceCount + 1) ((idx + 1) * workspaceCount));
-    }) cfg.monitors
-  );
+  # Waybar 0.16 `hyprland/workspaces` is deliberately *not* given a
+  # `persistent-workspaces` map: the centered switcher only lists the
+  # workspaces that actually exist on its monitor (`all-outputs` is off), so it
+  # stays a minimal row of occupied/active tags instead of nine permanent
+  # placeholders. Clicks still dispatch a workspace that lives on that monitor,
+  # because `hl.workspace_rule` creates the block for every configured output.
 
   # `format = "{icon}"` plus this map: each bar relabels its own block 1..9, so
   # every monitor shows the same tag row while controlling an independent
@@ -1796,46 +1666,57 @@ let
       general = {
         gaps_in = 5,
         gaps_out = 10,
-        border_size = 3,
+        border_size = 2,
+        -- Purple gradient across the focused window (bright -> deep violet at
+        -- 45deg); inactive windows fade into the #000000 canvas. Hyprland's
+        -- Lua config takes a gradient as `{ colors = { ... }, angle = ... }`,
+        -- not as the hyprlang string form (a multi-color string is rejected
+        -- with "invalid color" by CConfigManager::setValue).
         col = {
-          active_border = "rgb(875fff)",
-          inactive_border = "rgb(111111)",
+          active_border = {
+            colors = {
+              "rgba(875fffee)",
+              "rgba(5b3fccee)",
+            },
+            angle = 45,
+          },
+          inactive_border = "rgba(333333aa)",
         },
         -- Drag the border (or the extended grab area around it) to resize.
         resize_on_border = true,
         extend_border_grab_area = 15,
         allow_tearing = false,
-        -- Default layout: master (AwesomeWM `tile`). SUPER+Space / the Waybar
-        -- layout box flip to dwindle, and the `dwindle` block below still
-        -- applies while dwindle is active.
+        -- Single window layout: master (AwesomeWM `tile`). There is no layout
+        -- switching, so this plus the `master` block below are the only tiling
+        -- settings.
         layout = "master",
       },
 
       decoration = {
-        -- Subtle rounding: enough to read as "modern", never bubbly.
-        rounding = 6,
-        rounding_power = 2,
+        -- Round enough to read as "modern" without going bubbly, with a soft
+        -- wide shadow instead of a tight dark outline.
+        rounding = 10,
+        rounding_power = 3,
         active_opacity = 1.0,
         inactive_opacity = 1.0,
         shadow = {
           enabled = true,
-          range = 7,
+          range = 18,
           render_power = 3,
-          color = "rgba(000000bb)",
+          color = "rgba(00000066)",
         },
         blur = {
-          -- Blur stays off: pure #000000 wallpaper + OLED battery life.
-          enabled = false,
+          -- `liquidGlass`: the SwayOSD popup and the Quickshell tray card are
+          -- translucent, so the compositor blurs what is behind them; the
+          -- opaque Waybar/SwayNC surfaces are not affected. Off keeps the pure
+          -- #000000 OLED look, with no blur cost at all.
+          enabled = ${if cfg.liquidGlass then "true" else "false"},
+          ${lib.optionalString cfg.liquidGlass "size = 10,\n      passes = 3,\n      vibrancy = 0.16,"}
         },
       },
 
       animations = {
         enabled = true,
-      },
-
-      dwindle = {
-        force_split = 2,
-        preserve_split = true,
       },
 
       master = {
@@ -1906,8 +1787,8 @@ let
     hl.animation({ leaf = "fadeIn", enabled = true, speed = 1.5, bezier = "easeOutQuint" })
     hl.animation({ leaf = "fadeOut", enabled = true, speed = 1.5, bezier = "easeOutQuint" })
     hl.animation({ leaf = "workspaces", enabled = true, speed = 1.8, bezier = "easeOutQuint", style = "fade" })
-    -- Layers: Waybar's tray drawer, the Swaync control center and the SwayOSD
-    -- popup are layer surfaces.
+    -- Layers: Waybar's pop-out tray card, the Swaync control center and the
+    -- SwayOSD popup are layer surfaces.
     hl.animation({ leaf = "layers", enabled = true, speed = 1.5, bezier = "easeOutQuint" })
     hl.animation({ leaf = "layersIn", enabled = true, speed = 1.5, bezier = "easeOutQuint", style = "fade" })
     hl.animation({ leaf = "layersOut", enabled = true, speed = 1.5, bezier = "easeOutQuint", style = "fade" })
@@ -2174,36 +2055,17 @@ let
       hl.dispatch(hl.dsp.window.resize({ x = dx, y = dy, relative = true }))
     end
 
-    -- Layout manipulation (master <-> dwindle, split ratio / mfact).
-    -- `mfact` / `splitratio` are layout-only and take *relative* deltas, so
-    -- floating windows fall back to a plain resize instead of doing nothing.
-    -- The layout actually in effect is the workspace's `tiled_layout`; the
-    -- global `general.layout` option is only the fallback for a workspace that
-    -- has not picked one yet. (Both `hl.get_config("general.layout")` and
-    -- `hl.get_config("general:layout")` resolve, but neither is per-workspace.)
-    local function current_layout()
-      local ws = hl.get_active_workspace()
-      if ws then
-        local layout = ws.tiled_layout
-        if layout and layout ~= "" then
-          return layout
-        end
-      end
-      return hl.get_config("general.layout") or "master"
-    end
-
+    -- Layout manipulation: master's `mfact` (master/slave split ratio). It takes
+    -- a *relative* delta, so floating windows fall back to a plain resize
+    -- instead of doing nothing. master is the only layout, so no layout lookup
+    -- is needed.
     local function adjust_split(delta)
       local win = hl.get_active_window()
       if win and win.floating then
         resize_active(math.floor(delta * 800), 0)
         return
       end
-      local layout = current_layout()
-      if layout == "master" then
-        hl.dispatch(hl.dsp.layout(string.format("mfact %+.2f", delta)))
-      else
-        hl.dispatch(hl.dsp.layout(string.format("splitratio %+.2f", delta)))
-      end
+      hl.dispatch(hl.dsp.layout(string.format("mfact %+.2f", delta)))
     end
 
     hl.bind(mainMod .. " + H", function() adjust_split(-0.05) end, { repeating = true, description = "shrink window / decrease split factor" })
@@ -2221,15 +2083,6 @@ let
     hl.bind(mainMod .. " + ALT + J", function() resize_active(0, resizeStep) end, { repeating = true, description = "resize: grow height" })
     hl.bind(mainMod .. " + ALT + Down", function() resize_active(0, resizeStep) end, { repeating = true, description = "resize: grow height" })
 
-    -- AwesomeWM's `Mod4 + space`: flip master <-> dwindle and poke Waybar's
-    -- `custom/layout` indicator (`signal = 8` = SIGRTMIN+8) so it re-reads the
-    -- layout immediately instead of showing a stale label.
-    hl.bind(mainMod .. " + space", function()
-      local next_layout = (current_layout() == "dwindle") and "master" or "dwindle"
-      hl.config({ general = { layout = next_layout } })
-      hl.dispatch(hl.dsp.exec_cmd("${pkgs.procps}/bin/pkill -RTMIN+8 waybar"))
-    end, { description = "toggle dwindle / master layout" })
-
     -- Client states (matching AwesomeWM: G=fullscreen, M=maximize, Ctrl+Space=float, Ctrl+Return=master, O=screen, T=pin)
     hl.bind(mainMod .. " + G", hl.dsp.window.fullscreen({ mode = "fullscreen" }), { description = "toggle fullscreen" })
     hl.bind(mainMod .. " + M", hl.dsp.window.fullscreen({ mode = "maximized" }), { description = "toggle maximize" })
@@ -2237,30 +2090,22 @@ let
       hl.dispatch(hl.dsp.window.float({ action = "toggle" }))
       fit_floating(hl.get_active_window(), true)
     end, { description = "toggle floating (centered)" })
-    -- `swapwithmaster` is a master-only layoutmsg: on dwindle Hyprland answers
-    -- "Unknown dwindle layoutmsg" and nothing happens. dwindle's equivalent is
-    -- `movetoroot`, which promotes the focused window to the root (master) slot.
-    -- Both verified live against Hyprland 0.57.2 (each errors out in the other
-    -- layout), so pick by the workspace's actual layout.
-    local function swap_with_master()
-      if current_layout() == "master" then
-        hl.dispatch(hl.dsp.layout("swapwithmaster"))
-      else
-        hl.dispatch(hl.dsp.layout("movetoroot"))
-      end
-    end
-
-    hl.bind(mainMod .. " + CONTROL + Return", swap_with_master, { description = "swap with master" })
+    -- `swapwithmaster` is a master-layout layoutmsg; master is the only layout
+    -- now, so the bind is unconditional.
+    hl.bind(mainMod .. " + CONTROL + Return", function()
+      hl.dispatch(hl.dsp.layout("swapwithmaster"))
+    end, { description = "swap with master" })
     hl.bind(mainMod .. " + O", hl.dsp.window.move({ monitor = "+1" }), { description = "move window to next monitor" })
     hl.bind(mainMod .. " + T", hl.dsp.window.pin(), { description = "toggle pin / keep on top (floating)" })
 
     -- Minimize / restore (matching dotfiles/awesome/rc.lua modkey+n / modkey+Control+n).
     -- Minimized clients are parked on the hidden "special:minimized" workspace
     -- and tagged `minimized-ws-<N>` with the workspace they were minimized from.
-    -- The tag is what makes them per-workspace: Waybar's `cffi/taskbar` reads
-    -- `hyprctl -j clients` and lists a workspace's minimized windows next to its
-    -- visible ones (left click restores + focuses, middle click minimizes),
-    -- while SUPER+SHIFT+N still peeks at all of them at once. Verified against
+    -- The tag is what makes them per-workspace: it is the only workspace
+    -- attribution that survives a config reload, so SUPER+N restores a
+    -- workspace's own minimized windows (LIFO while the in-memory stack is warm,
+    -- the tag otherwise), while SUPER+SHIFT+N still peeks at all of them at
+    -- once. Verified against
     -- Hyprland 0.57.2: `hl.dsp.window.tag({ tag = ..., window = ... })`,
     -- `clear_tags` and `move({ workspace = <id>, follow = true, window = ... })`
     -- (follow = true also focuses the window, which a window on the hidden
@@ -2467,8 +2312,8 @@ let
     })
 
     -- satty (screenshot annotation): its window is a plain xdg_toplevel, so
-    -- Hyprland has to float it itself; no titlebar (see the hyprbars rules
-    -- below) because satty's own toolbar is the whole point.
+    -- Hyprland has to float it itself; no compositor titlebar, because satty's
+    -- own toolbar is the whole point.
     hl.window_rule({
       name = "satty",
       match = { class = "^(com\\.gabm\\.satty)$" },
@@ -2511,7 +2356,6 @@ let
     -- cue (frameless transparent AI overlay): float, pin across workspaces,
     -- drop compositor border/shadow/blur so the transparent surface is not
     -- framed, and exclude it from portal/screencopy screen shares.
-    -- Its hyprbars titlebar is suppressed in the plugin block below.
     hl.window_rule({
       name = "cue-overlay",
       match = { class = "^(cue|Cue)$" },
@@ -2529,75 +2373,31 @@ let
     })
 
     -----------------------------
-    ---- TITLEBARS (hyprbars) ----
+    ---- LAYER RULES (glass) ----
     -----------------------------
-    -- Home Manager renders `hl.plugin.load(".../libhyprbars.so")` at the top of this
-    -- file; Hyprland loads the plugin at the end of the first config pass and then
-    -- reloads, so the plugin's config keys only exist from the second pass on.
-    -- Probing a plugin key keeps `Hyprland --verify-config` (which never loads
-    -- plugins) free of "unknown config key" errors.
-    if hl.get_config("plugin:hyprbars:bar_height") ~= nil then
-      -- AwesomeWM titlebar palette (dotfiles/awesome/mytheme.lua):
-      -- titlebar_bg_normal #111111 / titlebar_fg_normal #aaaaaa,
-      -- titlebar_bg_focus #875fff / titlebar_fg_focus #ffffff.
-      hl.config({
-        plugin = {
-          hyprbars = {
-            enabled = true,
-            bar_height = 22,
-            bar_color = "rgb(111111)",
-            col = { text = "rgb(ffffff)" },
-            bar_text_font = "JetBrainsMono Nerd Font",
-            bar_text_size = 11,
-            bar_text_weight = "bold",
-            bar_text_align = "center",
-            bar_padding = 8,
-            bar_part_of_window = true,
-            bar_blur = false,
-            on_double_click = "hyprctl dispatch 'hl.dsp.window.fullscreen({ mode = \"maximized\" })'",
-          },
-        },
+    ${lib.optionalString cfg.liquidGlass ''
+      -- Frosted glass: blur whatever sits behind the translucent SwayOSD
+      -- windows and the pop-out Quickshell tray card (namespace
+      -- `quickshell-tray`); `ignore_alpha` keeps fully transparent regions
+      -- unblurred. Waybar and SwayNC are deliberately *not* listed: both are
+      -- opaque #111111 surfaces, so they have nothing to frost.
+      hl.layer_rule({
+        name = "liquid-glass-layers",
+        match = { namespace = "^(swayosd|quickshell-tray)$" },
+        blur = true,
+        ignore_alpha = 0.2,
       })
+    ''}
 
-      -- AwesomeWM draws titlebars on floating clients only: hyprbars decorates
-      -- every window, so tiled clients, satty's annotation window and the
-      -- invisible XWayland drag proxies get `no_bar`.
-      hl.window_rule({
-        name = "hyprbars-tiled",
-        match = { float = false },
-        ["hyprbars:no_bar"] = true,
-      })
-      hl.window_rule({
-        name = "hyprbars-satty",
-        match = { class = "^(com\\.gabm\\.satty)$" },
-        ["hyprbars:no_bar"] = true,
-      })
-      hl.window_rule({
-        name = "hyprbars-cue",
-        match = { class = "^(cue|Cue)$" },
-        ["hyprbars:no_bar"] = true,
-      })
-      hl.window_rule({
-        name = "hyprbars-xwayland-drag-proxy",
-        match = { class = "^$", title = "^$", xwayland = true },
-        ["hyprbars:no_bar"] = true,
-      })
-
-      -- Focused floating window gets the purple AwesomeWM titlebar.
-      hl.window_rule({
-        name = "hyprbars-bar-focused",
-        match = { focus = true },
-        ["hyprbars:bar_color"] = "rgb(875fff)",
-      })
-      hl.window_rule({
-        name = "hyprbars-bar-unfocused",
-        match = { focus = false },
-        ["hyprbars:title_color"] = "rgb(aaaaaa)",
-      })
-    end
   '';
 in
 {
+  # The Quickshell tray card (the pop-out `custom/tray` surface) and its
+  # `liquid-glass-tray-toggle` helper. It declares its own user service and runs
+  # regardless of `custom.hyprland.liquidGlass`, which only gates the compositor
+  # blur behind the card.
+  imports = [ ./liquid-glass.nix ];
+
   options.custom.hyprland = {
     monitors = lib.mkOption {
       type = lib.types.listOf (
@@ -2709,6 +2509,12 @@ in
         to disable.
       '';
     };
+
+    liquidGlass = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Enable the Hyprland compositor blur behind the translucent SwayOSD popup and the frosted Quickshell tray card";
+    };
   };
 
   config = {
@@ -2795,10 +2601,10 @@ in
       portalPackage = null;
       configType = "lua";
       systemd.enable = true;
-      # Home Manager renders these as `hl.plugin.load(".../lib<name>.so")` at the
-      # top of hyprland.lua. nixpkgs builds hyprbars against the same pkgs.hyprland
-      # (0.57.2), so the plugin's API/header hash matches the running compositor.
-      plugins = [ pkgs.hyprlandPlugins.hyprbars ];
+      # No Hyprland plugins: the config is stock 0.57.2 Lua (windows carry no
+      # compositor-drawn titlebars), so nothing has to be rebuilt against the
+      # compositor and `Hyprland --verify-config` stays plugin-free.
+      plugins = [ ];
       extraConfig = hyprlandLua;
     };
 
@@ -2815,35 +2621,38 @@ in
           position = "top";
           height = 32;
           spacing = 6;
-          # The taskbar lives in `modules-left` and `expand = true`, so Waybar
-          # stretches it across every pixel between the tags/layout box and the
-          # tray instead of letting `modules-center` shrink-wrap it.
-          expand-left = true;
-          no-center = true;
+          # Three blocks: the pop-out tray trigger + clock on the left, the 9
+          # tags as a compact centered switcher, the status modules on the
+          # right. `no-center` is deliberately gone - the bar now has a center
+          # block, and the workspace buttons are sized so the middle block never
+          # reaches into the right one.
           modules-left = [
+            "custom/tray"
+            "clock"
+          ];
+          modules-center = [
             "hyprland/workspaces"
-            "custom/layout"
-            "cffi/taskbar"
           ];
           modules-right = [
-            "group/tray-drawer"
             "network"
             "bluetooth"
             "wireplumber"
           ]
           ++ lib.optional hasBattery "custom/battery"
           ++ [
-            "clock"
             "custom/notification"
           ];
 
-          # Each bar shows the 9 workspaces of *its* monitor, relabelled 1..9
+          # Each bar lists the workspaces of *its* monitor, relabelled 1..9
           # (`format-icons`), while `hl.workspace_rule` keeps the workspace sets
           # independent: 1-9 on the first configured monitor, 10-18 on the
           # second, ... The two monitors are therefore unlinked: clicking tag N
           # on one bar switches that monitor only, and scrolling stays inside
-          # the focused monitor's block. `all-outputs = false` (Waybar's default,
-          # spelled out) is what keeps each bar to its own monitor's workspaces.
+          # the focused monitor's block. There is no `persistent-workspaces`
+          # map, so the row only shows tags that exist (occupied/active) and the
+          # centered block never bloats with empty 4-9 placeholders.
+          # `all-outputs = false` (Waybar's default, spelled out) is what keeps
+          # each bar to its own monitor's workspaces.
           # `move-to-monitor = false` keeps a click on `workspace <name>` (Waybar
           # 0.16 dispatches that itself, see Workspace::handleClicked) so the
           # workspace is switched on the monitor that owns it - the bar's own -
@@ -2856,71 +2665,30 @@ in
             on-click = "activate";
             on-scroll-up = cycleWorkspaceCmd 1;
             on-scroll-down = cycleWorkspaceCmd (-1);
-            persistent-workspaces = persistentWorkspaces;
           };
 
-          # AwesomeWM's `s.mylayoutbox`, right next to the taglist: shows the
-          # active workspace's tiling layout and toggles master <-> dwindle on
-          # click (SUPER+Space does the same and pokes `signal = 8` too).
-          "custom/layout" = {
-            exec = "${layoutScript}";
-            signal = 8;
-            tooltip = true;
-            return-type = "json";
-            escape = false;
-            on-click = "${layoutScript} toggle";
-          };
-
-          # AwesomeWM's `mytasklist` via Waybar's native CFFI module API:
-          # real per-app GTK icons from .desktop files / GtkIconTheme, strictly
-          # filtered to the focused workspace's mapped windows plus the windows
-          # minimized from that same workspace, direct click to focus/restore,
-          # and width-bounded so workspaces and tray never overflow.
-          "cffi/taskbar" = {
-            module_path = "${waybarHyprTaskbar}/lib/libwaybar-hypr-taskbar.so";
-            icon_size = 18;
-            expand = true;
-          };
-
-          # System tray behind a click-to-reveal drawer: the bar only shows the
-          # `custom/tray-toggle` chevron, and the tray icons slide out to its
-          # left on a left click (Waybar 0.16 `group` drawer: the first entry of
-          # `modules` is the leader, which is never hidden; `click-to-reveal`
-          # makes the group toggle on click instead of on hover, so the bar
-          # never shifts under the cursor).
-          "group/tray-drawer" = {
-            orientation = "inherit";
-            modules = [
-              "custom/tray-toggle"
-              "tray"
-            ];
-            drawer = {
-              transition-duration = 200;
-              children-class = "tray-drawer-item";
-              transition-left-to-right = false;
-              click-to-reveal = true;
-            };
-          };
-
-          # Static text only (no `exec`, no `interval`, no `signal`): Waybar
-          # renders `format` as-is and never spawns a shell for it. The click
-          # falls through to the group, which toggles the drawer.
-          "custom/tray-toggle" = {
-            format = "󰅃"; # md-chevron_up
+          # Pop-out tray trigger. The bar itself carries no tray and no drawer:
+          # a left click toggles a separate Quickshell tray card (namespace
+          # `quickshell-tray`, blurred by the `liquid-glass-layers` rule), so the
+          # bar never shifts under the cursor and the icons get a real popup
+          # instead of an inline slide-out.
+          "custom/tray" = {
+            format = "▾";
             tooltip = true;
             tooltip-format = "System tray";
+            on-click = "liquid-glass-tray-toggle";
           };
 
-          tray = {
-            icon-size = 18;
-            spacing = 6;
-          };
-
+          # Wi-Fi only, clean: the Nerd Font wifi glyph + the essid, or a short
+          # `eth` / `offline` tag, with no `[ ]` brackets (the rest of the right
+          # block is bracket-free too). Bandwidth counters are gone - they made
+          # every state a 30-character bracket blob. The tooltip keeps the
+          # details, and a click opens `nmtui` in a floating `waybar-tui` kitty.
           network = {
             interval = 5;
-            format-wifi = "[↓{bandwidthDownBytes} ↑{bandwidthUpBytes}]";
-            format-ethernet = "[E: ↓{bandwidthDownBytes} ↑{bandwidthUpBytes}]";
-            format-disconnected = "[NET: down]";
+            format-wifi = "󰖩 {essid}";
+            format-ethernet = "󰈀 eth";
+            format-disconnected = "󰖪 offline";
             tooltip-format-wifi = "{essid} ({signalStrength}%) — {ipaddr}/{cidr}";
             tooltip-format-ethernet = "{ifname} — {ipaddr}/{cidr}";
             on-click = "${pkgs.kitty}/bin/kitty --class waybar-tui --title Network -e ${pkgs.networkmanager}/bin/nmtui";
@@ -2929,11 +2697,11 @@ in
           # BlueZ controller state. `format-no-controller = ""` hides the module
           # completely on a machine without a Bluetooth adapter (jane-pc).
           bluetooth = {
-            format = "[󰂯]"; # md-bluetooth
-            format-connected = "[󰂱 {num_connections}]"; # md-bluetooth_connect
-            format-on = "[󰂯]";
-            format-off = "[󰂲]"; # md-bluetooth_off
-            format-disabled = "[󰂲]";
+            format = "󰂯"; # md-bluetooth
+            format-connected = "󰂱 {num_connections}"; # md-bluetooth_connect
+            format-on = "󰂯";
+            format-off = "󰂲"; # md-bluetooth_off
+            format-disabled = "󰂲";
             format-no-controller = "";
             tooltip-format = "{controller_alias} — {controller_address}";
             tooltip-format-connected = "{controller_alias} — {controller_address}\n\n{device_enumerate}";
@@ -2960,10 +2728,10 @@ in
           # dropped for the same reason; the 5 % step lives in `hypr-volume`,
           # together with the OSD and the 100 % cap.
           wireplumber = {
-            format = "[󰕾 {volume}%]"; # md-volume_high
-            format-muted = "[󰝟 MUTE]"; # md-volume_off
-            format-bluetooth = "[󰂯 {volume}%]";
-            format-bluetooth-muted = "[󰂲 MUTE]";
+            format = "󰕾 {volume}%"; # md-volume_high
+            format-muted = "󰖁 muted"; # md-volume_off
+            format-bluetooth = "󰂯 {volume}%";
+            format-bluetooth-muted = "󰂲 muted";
             tooltip-format = "{node_name} — {volume}%";
             on-click = "${pkgs.pavucontrol}/bin/pavucontrol";
             on-click-right = "${volumeScript}/bin/hypr-volume mute";
@@ -2990,14 +2758,14 @@ in
             tooltip = true;
             format = "{icon}";
             format-icons = {
-              notification = "[󰂚]"; # md-bell
-              none = "[󰂜]"; # md-bell_outline
-              dnd-notification = "[󰂛]"; # md-bell_off
-              dnd-none = "[󰂛]";
-              inhibited-notification = "[󰂚]";
-              inhibited-none = "[󰂜]";
-              dnd-inhibited-notification = "[󰂛]";
-              dnd-inhibited-none = "[󰂛]";
+              notification = "󱅫"; # md-bell_badge
+              none = "󰂚"; # md-bell
+              dnd-notification = "󰂛"; # md-bell_off
+              dnd-none = "󰂛";
+              inhibited-notification = "󱅫";
+              inhibited-none = "󰂚";
+              dnd-inhibited-notification = "󰂛";
+              dnd-inhibited-none = "󰂛";
             };
             on-click = "${pkgs.swaynotificationcenter}/bin/swaync-client -t -sw";
             on-click-right = "${pkgs.swaynotificationcenter}/bin/swaync-client -d -sw";
@@ -3034,29 +2802,41 @@ in
         }
 
         window#waybar {
+          /* Always opaque: the bar is the anchor the frosted SwayOSD popup and
+             Quickshell tray card float above, so it never goes translucent
+             (and it is not in the `liquid-glass-layers` blur rule). */
           background-color: #111111;
           color: #aaaaaa;
+          border: none;
         }
 
+        /* Centered block: a subtle pill container (same #1a1a1a surface as the
+           `custom/tray` trigger) holding compact rounded buttons, so the tag row
+           reads as one control instead of 9 loose numbers. */
         #workspaces {
-          margin-left: 4px;
           min-width: 0;
+          background-color: #1a1a1a;
+          border-radius: 999px;
+          margin: 5px 0;
+          padding: 2px 4px;
         }
 
         #workspaces button {
+          background-color: transparent;
+          color: #b8b8b8;
+          border-radius: 999px;
           padding: 0 7px;
-          min-width: 0;
-          background-color: #111111;
-          color: #aaaaaa;
-        }
-
-        #workspaces button.empty {
-          color: #555555;
+          margin: 0 1px;
+          min-width: 16px;
+          font-size: 11.5px;
+          transition: all 150ms ease;
         }
 
         #workspaces button.active {
           background-color: #875fff;
           color: #ffffff;
+          padding: 0 11px;
+          font-weight: bold;
         }
 
         #workspaces button.urgent {
@@ -3065,114 +2845,33 @@ in
         }
 
         #workspaces button:hover {
-          background-color: #222222;
+          background-color: #2a2a2a;
           color: #ffffff;
         }
 
-        /* AwesomeWM mylayoutbox: `[master]` / `[dwindle]`, right of the tags. */
-        #custom-layout {
-          margin-left: 6px;
-          padding: 0 7px;
-          min-width: 0;
-          background-color: #111111;
-          color: #aaaaaa;
-        }
-
-        #custom-layout.master {
-          color: #875fff;
-        }
-
-        #custom-layout:hover {
-          background-color: #222222;
-          color: #ffffff;
-        }
-
-        /* AwesomeWM mytasklist (CFFI GTK3 module): real per-app icons, focused
-           workspace only (visible + minimized), self-bounded width so
-           modules-left/right stay put. */
-        #hypr-taskbar {
-          padding: 0 2px;
-          min-width: 0;
-          background-color: transparent;
-        }
-
-        #hypr-taskbar button.task {
-          padding: 0 8px;
-          margin: 0;
-          min-width: 0;
-          min-height: 0;
-          background-color: transparent;
-          color: #aaaaaa;
-          box-shadow: none;
-          text-shadow: none;
-        }
-
-        #hypr-taskbar button.task:hover {
-          background-color: #222222;
-          color: #ffffff;
-        }
-
-        #hypr-taskbar button.task.active {
-          background-color: #875fff;
-          color: #ffffff;
-        }
-
-        /* Minimized windows of this workspace: still listed (left click
-           restores + focuses, middle click minimizes a visible one) but dimmed
-           so they read as "parked", not as another open window. */
-        #hypr-taskbar button.task.minimized {
-          color: #777777;
-        }
-
-        #hypr-taskbar button.task.minimized label {
-          font-style: italic;
-        }
-
-        #hypr-taskbar button.task.minimized image {
-          opacity: 0.55;
-        }
-
-        #hypr-taskbar button.task.minimized:hover {
-          background-color: #222222;
-          color: #aaaaaa;
-        }
-
-        #hypr-taskbar button.task label {
-          min-width: 0;
-        }
-
-        #hypr-taskbar label.task-overflow {
-          padding: 0 6px;
-          color: #888888;
-        }
-
-        #tray,
         #network,
         #bluetooth,
         #wireplumber,
-        #custom-battery,
-        #custom-notification,
+        #custom-battery {
+          padding: 0 7px;
+          color: #aaaaaa;
+        }
+
         #clock {
-          padding: 0 4px;
           color: #aaaaaa;
         }
 
-        /* System tray drawer: `custom/tray-toggle` is the always-visible group
-           leader, the tray icons are its children (children-class
-           `tray-drawer-item`) and slide out to its left. */
-        #tray-drawer {
-          padding: 0;
-          margin: 0;
-          background-color: transparent;
-        }
-
-        #custom-tray-toggle {
-          padding: 0 6px;
+        /* Pop-out tray trigger, far left: a clean subtle pill. */
+        #custom-tray {
+          background-color: #1a1a1a;
           color: #aaaaaa;
+          border-radius: 4px;
+          margin: 4px 4px 4px 6px;
+          padding: 0 8px;
         }
 
-        #custom-tray-toggle:hover {
-          background-color: #222222;
+        #custom-tray:hover {
+          background-color: #262626;
           color: #ffffff;
         }
 
@@ -3191,15 +2890,22 @@ in
           color: #875fff;
         }
 
+        /* Clock sits right of the tray trigger in the left block. */
         #clock {
+          margin-left: 2px;
           margin-right: 6px;
+          padding: 0 6px;
         }
 
-        /* Swaync bell: dim when empty, purple with unread notifications,
+        /* Swaync bell: dim when idle, purple with unread notifications,
            urgent yellow while Do Not Disturb is on (same signal colours as the
            workspace buttons). */
         #custom-notification {
-          margin-right: 6px;
+          padding: 0 10px;
+          margin: 4px 6px 4px 2px;
+          border-radius: 4px;
+          font-size: 15px;
+          color: #aaaaaa;
         }
 
         #custom-notification:hover {
@@ -3283,7 +2989,11 @@ in
         control-center-margin-right = 10;
         control-center-margin-left = 10;
         control-center-width = 380;
-        control-center-height = 640;
+        # Compact card: the widgets stack (title, dnd, buttons, mpris,
+        # notifications) is not tall enough to justify 640px, so the control
+        # center would open with empty space at the bottom. Fixed height, never
+        # scaled to the screen.
+        control-center-height = 420;
         notification-window-width = 380;
         notification-icon-size = 48;
         notification-body-image-height = 100;
@@ -3300,7 +3010,7 @@ in
         text-empty = "No notifications";
         keyboard-shortcuts = true;
         image-visibility = "when-available";
-        fit-to-screen = true;
+        fit-to-screen = false;
         relative-timestamps = true;
         widgets = [
           "title"
@@ -3360,6 +3070,10 @@ in
         /* Swaync: AwesomeWM mytheme.lua palette (#000000 canvas, #111111
            surfaces, #875fff accent, #d7ff5f urgent), 6px corners,
            JetBrainsMono Nerd Font. */
+        /* Always opaque surfaces: the control center and the notification
+           popups are #111111 cards, and neither is in the
+           `liquid-glass-layers` blur rule any more. Only SwayOSD and the
+           Quickshell tray card are frosted glass. */
         :root {
           --cc-bg: #111111;
           --noti-border-color: #222222;
@@ -3376,7 +3090,7 @@ in
           --notification-icon-size: 48px;
           --notification-app-icon-size: 16px;
           --notification-group-icon-size: 24px;
-          --border: 1px solid var(--noti-border-color);
+          --border: 1px solid #222222;
           --border-radius: 6px;
           --notification-shadow: none;
           --font-size-body: 12px;
@@ -3830,8 +3544,8 @@ in
             check_color = "rgb(215, 255, 95)";
             fail_color = "rgb(240, 94, 72)";
             fade_on_empty = false;
-            # Matches decoration.rounding (subtle 6px).
-            rounding = 6;
+            # Matches decoration.rounding (soft 10px).
+            rounding = 10;
             placeholder_text = "Password / Touch YubiKey";
             position = "0, 0";
             halign = "center";
