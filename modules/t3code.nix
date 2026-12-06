@@ -102,7 +102,7 @@ let
 
   # `t3code://` URL handler.
   #
-  # Upstream ships no handler at all: nixpkgs' `t3code` desktop item has no
+  # Upstream ships no handler at all: `pkgs/t3code`'s `t3code.desktop` has no
   # `MimeType=`, so the scheme is registered nowhere. The app papers over that at
   # run time by writing `~/.local/share/applications/com.t3tools.T3Code.desktop`
   # itself, with `Exec=<store>/libexec/electron/electron %U` — bare Electron with
@@ -148,12 +148,10 @@ in
   # T3 Code — minimal web GUI / desktop shell for coding agents
   # (https://t3.codes, github:pingdotgg/t3code).
   #
-  # Version: `t3code` comes from the dedicated `nixpkgs-t3code` flake input via
-  # overlays/t3code.nix (that input pins its own nixpkgs), so
-  # `nix flake update nixpkgs-t3code` — or a plain `nix flake update` — follows
-  # upstream's packaging independently of the main `nixpkgs` pin, which stays
-  # put so linux-mahua / mesa-mahua keep their existing store paths (no
-  # rebuild).
+  # Version: the packaging lives in pkgs/t3code/ (bumped to 0.1.11, the latest
+  # upstream stable release) and overlays/t3code.nix replaces only `t3code`.
+  # nixos-unstable is still on 0.1.8, and staying on the pinned nixpkgs means
+  # linux-mahua / mesa-mahua keep their existing store paths (no rebuild).
   #
   # Wrapper PATH: codex + gh + git (nixpkgs defaults) plus pi. Codex is kept
   # even though the app currently has it disabled, so enabling the provider in
