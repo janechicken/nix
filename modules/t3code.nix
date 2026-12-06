@@ -102,10 +102,10 @@ let
 
   # `t3code://` URL handler.
   #
-  # Upstream ships no handler at all: `pkgs/t3code`'s `t3code.desktop` has no
-  # `MimeType=`, so the scheme is registered nowhere. The app papers over that at
-  # run time by writing `~/.local/share/applications/com.t3tools.T3Code.desktop`
-  # itself, with `Exec=<store>/libexec/electron/electron %U` — bare Electron with
+  # Upstream's own `t3code.desktop` does carry the `x-scheme-handler/t3code`
+  # MimeType, but the app additionally papers over the scheme at run time by
+  # writing `~/.local/share/applications/com.t3tools.T3Code.desktop` itself, and
+  # that entry is not usable — its `Exec` is a bare Electron/desktop binary with
   # no app dir, so a URL can never actually be opened — and it never runs
   # `update-desktop-database` on that directory. With no `mimeinfo.cache` there,
   # GLib's `g_app_info_get_all_for_type ("x-scheme-handler/t3code")` comes back
@@ -148,24 +148,26 @@ in
   # T3 Code — minimal web GUI / desktop shell for coding agents
   # (https://t3.codes, github:pingdotgg/t3code).
   #
-  # Version: the packaging lives in pkgs/t3code/ (bumped to 0.1.11, the latest
-  # upstream stable release) and overlays/t3code.nix replaces only `t3code`.
-  # nixos-unstable is still on 0.1.8, and staying on the pinned nixpkgs means
-  # linux-mahua / mesa-mahua keep their existing store paths (no rebuild).
+  # Version: the packaging lives in pkgs/t3code/ and ships upstream's prebuilt
+  # release (0.1.14, pinned in pkgs/t3code/sources.json; bump with
+  # `pkgs/t3code/update.sh`). overlays/t3code.nix replaces only `t3code`, and
+  # staying on the pinned nixpkgs means linux-mahua / mesa-mahua keep their
+  # existing store paths (no rebuild).
   #
   # Wrapper PATH: codex + gh + git (nixpkgs defaults) plus pi. Codex is kept
   # even though the app currently has it disabled, so enabling the provider in
   # the UI needs no rebuild. Claude / OpenCode / Cursor / jj / glab are left off
   # — they are not used here.
   #
-  # The resource monitor sidecar (Rust, built from source) stays enabled: it
-  # feeds the app's CPU/RAM panel.
+  # The resource monitor sidecar stays enabled: it is the prebuilt Rust binary
+  # shipped in the CLI tarball (`resource-monitor/linux-<arch>/`), and it feeds
+  # the app's CPU/RAM panel.
   #
-  # T3 Connect is on: `enableConnect` bakes upstream's public relay/Clerk
-  # identifiers (relay.t3.codes, the Clerk publishable key and JWT template,
-  # straight from upstream's `.env.example`) into the web/server/desktop
-  # bundles, and the wrapper exports T3CODE_CLOUDFLARED_PATH for the relay
-  # tunnel. `cloudflared` comes from nixpkgs (built with `buildGo127Module`),
+  # T3 Connect is on: upstream's release builds already bake in the public
+  # relay/Clerk identifiers (relay.t3.codes, the Clerk publishable key and JWT
+  # template), so `enableConnect` only puts `cloudflared` in the runtime closure
+  # and exports T3CODE_CLOUDFLARED_PATH for the relay tunnel. `cloudflared`
+  # comes from nixpkgs (built with `buildGo127Module`),
   # so both hosts get it straight from `cache.nixos.org` (2026.10.7, above
   # upstream's 2026.10.3 minimum): a download, not a build.
   # ===========================================================================
