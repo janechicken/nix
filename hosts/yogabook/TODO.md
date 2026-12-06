@@ -29,15 +29,20 @@ for r in l2 l4 l7; do
   d=$(dirname $(grep -l "vreg_cam_$r" /sys/class/regulator/*/name | head -1))
   printf '%s: %s uV, %s\n' "vreg_cam_$r" "$(cat "$d/microvolts")" "$(cat "$d/state")"
 done                                             # 1104000 / 1800000 / 2800000, enabled
+# LDO input rails must resolve to vreg_bob1_e0, not a dummy supply:
+grep -E 'vreg_bob1_e0|vreg_cam_l[247]|dummy' /sys/kernel/debug/regulator/regulator_summary
 dmesg | grep -iE 'pm8008|ov08x40'                # expect NO 'chip-id -6' / 'chip-id mismatch'
 ls /dev/v4l-subdev*                              # sensor subdev present after bind
 wpctl status                                     # 'Video/Source' node shows for Discord
 ```
 Status: **pending `nh os switch .` + reboot to load patched `qcom-pm8008` and
 updated DTB.** The rails are now DT regulators (`pmic@8` / `ldo2`/`ldo4`/`ldo7`
-on `&i2c5`, supplies wired on `camera@36`), so `systemd.services.mahua-camera-pmic`
+on `&i2c5`, supplies wired on `camera@10` at 7-bit `0x10`, per
+`SCFG_FRONT_QRD.bin`'s 8-bit `0x20`), and `pmic@8` itself takes
+`vdd-l1-l2`/`vdd-l3-l4`/`vdd-l7` from `vreg_bob1_e0` (`BUCK_BOOST1_B_E0` in
+`CAMF_RES_QRD.bin`), so `systemd.services.mahua-camera-pmic`
 and its `i2ctransfer` writes are gone — the only thing the old unit proved is
-that the three LDOs make `0x36` answer. If the sensor *still* fails probe after
+that the three LDOs make the sensor answer. If the sensor *still* fails probe after
 the reboot, the remaining suspects are the regulator `-EPROBE_DEFER` ordering
 (`dmesg | grep -i deferred`) and the PMIC's secondary address `0x09`.
 
@@ -70,7 +75,11 @@ Idle (well over 5 s) → play: must come back clean, no `-61`/`-ENODATA` dropout
   `hosts/yogabook/dt/camera-soc-overlay.dts` describes `pmic@8` on `&i2c5`
   (`ldo2` 1104 mV / `ldo4` 1800 mV / `ldo7` 2800 mV, read/written through the
   PMIC's secondary I2C address `0x09`) with `dvdd`/`dovdd`/`avdd` wired on
-  `camera@36`. `systemd.services.mahua-camera-pmic` is deleted. Nothing left to
+  `camera@10` (7-bit `0x10`, matching `SCFG_FRONT_QRD.bin`'s 8-bit `0x20` and
+  `qsh_camera_ov08x_2.json`'s `slave_config 16`), and the PMIC's own LDO inputs
+  (`vdd-l1-l2`/`vdd-l3-l4`/`vdd-l7`) wired to `vreg_bob1_e0`, the
+  `BUCK_BOOST1_B_E0` parent rail named by `CAMF_RES_QRD.bin`.
+  `systemd.services.mahua-camera-pmic` is deleted. Nothing left to
   do here except the §1 reboot check.
 - **Aux IR / presence camera** (`st,vd55g0` on CSIPHY0 `phy@ace4000`,
   `cam_cc_mclk0_clk`, reset GPIO 109, `LDO1/3/4`): no mainline driver in

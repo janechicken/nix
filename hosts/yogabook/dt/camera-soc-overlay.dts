@@ -59,10 +59,14 @@
  *   Camera power (live, b94000.i2c bus, address 0x08): the PM8010 answers
  *     with REVID 0x51 (primary) / 0x41 (secondary), i.e. it is real hardware
  *     behind \_SB.PML0 and is the LDO7/LDO4/LDO2 rail set the vendor front
- *     sensor power sequence (camf_res_qrd.bin: BUCK_BOOST1_B_E0 -> LDO7_I0 ->
- *     LDO4_I0 -> LDO2_I0) votes for.  With GPIO 106 driven high and those
- *     three LDOs up, an OV08X40 chip-ID read at 0x10 returns a clean -ENXIO
- *     (NACK) while 0x36 ACKs, which is the strap this board has.
+ *     sensor power sequence (CAMF_RES_QRD.bin: BUCK_BOOST1_B_E0 -> LDO7_I0 ->
+ *     LDO4_I0 -> LDO2_I0) votes for.  That same blob names
+ *     BUCK_BOOST1_B_E0 as the rail those three LDOs run *from* (it is the
+ *     first vote in the sequence, before any LDO), so `vreg_bob1_e0` is
+ *     declared as their vdd-l1-l2 / vdd-l3-l4 / vdd-l7 supply on `pmic@8`
+ *     below.  The sensor's own I2C address comes from SCFG_FRONT_QRD.bin,
+ *     the Lenovo board sensor config: 8-bit 0x20 == 7-bit 0x10, see the
+ *     front-sensor facts below.
  *
  *     i2c-qcom-cci ac15000.cci / ac16000.cci: "probe with driver
  *       i2c-qcom-cci failed with error -110" ~1.7 ms after
@@ -116,16 +120,26 @@
  *     link-frequency from {400 MHz, 749 MHz} are required.  The first
  *     supported mode is 3856x2416 @ 4 lanes / 400 MHz link frequency.
  *
- * Front-sensor facts from the Lenovo 8480 CAB extraction:
- *   qccamfrontsensor_extension8480/camf_res_qrd.bin — power-up order
+ * Front-sensor facts from the Lenovo 8480 CAB extraction (the files land
+ * lowercase in the extraction, e.g. qccamfrontsensor_extension8480/
+ * camf_res_qrd.bin; the uppercase names below are the INF's):
+ *   qccamfrontsensor_extension8480/CAMF_RES_QRD.bin — power-up order
  *     BUCK_BOOST1_B_E0 -> LDO7_I0 -> LDO4_I0 -> LDO2_I0 -> cam_cc_mclk4_clk,
  *     plus gcc_camera_xo/ahb, cam_cc_gdsc_clk, cam_cc_titan_top_gdsc and
  *     cam_cc_cpas_ahb_clk; TLMMGPIO 0xEF (239) toggled as the reset line.
- *   qcsensorsconfigcrd8480/qsh_camera_ov08x_2.json — i2c (bus_type 0),
- *     400 kHz, 16-bit register addresses, slave_config 16 == 7-bit 0x10,
- *     DRI on TLMM gpio113.  That 0x10 is *wrong for this unit*: the SEE
- *     physical-sensor config ov08x_2.pb encodes 0x6C (7-bit 0x36) and live
- *     probe agrees — see the sensor node below.
+ *   qccamfrontsensor_extension8480/SCFG_FRONT_QRD.bin — the Lenovo board
+ *     sensor config for the front slot (the INF binds it to
+ *     ACPI\VEN_QCOM&DEV_0F06&SUBSYS_17AA3801, i.e. this unit; CAMF_RES_QRD.bin
+ *     drives the same \_SB.CAMF device): it selects the Shinetech OV08X
+ *     module and encodes the slave address as the **8-bit 0x20, i.e. 7-bit
+ *     0x10**, in the same record as `0x3008 = 0x56` (the OV08X40 chip-ID high
+ *     byte the driver expects next to 0x300a).  This agrees
+ *     with qcsensorsconfigcrd8480/qsh_camera_ov08x_2.json — i2c (bus_type
+ *     0), 400 kHz, 16-bit register addresses, **slave_config 16 == 7-bit
+ *     0x10**, DRI on TLMM gpio113.  The sensor node is therefore
+ *     `camera@10` / `reg = <0x10>`; the earlier `0x36` (8-bit 0x6C, taken
+ *     from the SEE `ov08x_2.pb` physical-sensor config) contradicted both
+ *     Lenovo blobs and is reverted.
  *
  *   _SB.PML0 (QCOM0FC6) — "Leica #0" camera companion PMIC, PM8010,
  *     i2c address 0x08 on \_SB.I2C6 = QUP_0_SE_5 (0xb94000.i2c).  Register
@@ -141,7 +155,7 @@
  *     that regmap to pm8008-regulator, so the LDO registers are read and
  *     written at 0x09 while the DT node itself lives at 0x08.  The shared
  *     active-high camera power enable is TLMM GPIO 106 (TLMMGPIO_V2 0x6A in
- *     both camf_res_qrd.bin and cami_res_qrd.bin) and is hogged high below.
+ *     both CAMF_RES_QRD.bin and CAMI_RES_QRD.bin) and is hogged high below.
  */
 
 /dts-v1/;
@@ -512,30 +526,32 @@
 			 * 4-lane MIPI D-PHY on CSIPHY4, MCLK4 @ 19.2 MHz,
 			 * XSHUTDOWN on TLMM gpio239.
 			 *
-			 * Address: 0x36, not the 0x10 of
-			 * qsh_camera_ov08x_2.json (qcsensorsconfigcrd8480,
-			 * slave_config 16).  The SEE physical-sensor config
-			 * ov08x_2.pb encodes 108 (0x6C, the 8-bit form of 0x36)
-			 * and that is the strap this unit has: with the PM8010
-			 * companion PMIC powered (see the cam-pmic-en-hog below)
-			 * a chip-ID read at 0x10 returns -ENXIO (clean NACK)
-			 * while 0x36 ACKs.
+			 * Address: 7-bit 0x10, i.e. 8-bit 0x20 — what both Lenovo
+			 * sources say: SCFG_FRONT_QRD.bin (the board sensor config for
+			 * the Lenovo subsystem 17AA3801) encodes the slave address as
+			 * 0x20 and
+			 * qsh_camera_ov08x_2.json (qcsensorsconfigcrd8480) has
+			 * slave_config 16.  An earlier revision of this node used
+			 * 0x36 (8-bit 0x6C) from the SEE physical-sensor config
+			 * ov08x_2.pb; that mismatched both vendor blobs and is
+			 * reverted.
 			 *
 			 * Supplies: the vendor power sequence
-			 * (camf_res_qrd.bin) is BUCK_BOOST1_B_E0, LDO7_I0,
+			 * (CAMF_RES_QRD.bin) is BUCK_BOOST1_B_E0, LDO7_I0,
 			 * LDO4_I0, LDO2_I0.  BUCK_BOOST1 is `vreg_bob1_e0` in the
-			 * base DTB and `regulator-boot-on`; the three "I" rails
-			 * are LDO7/LDO4/LDO2 of the PM8010 described at &i2c5
-			 * below, so they are now real regulator supplies and the
-			 * sensor's own devm_regulator_bulk_get() does the
+			 * base DTB and feeds the PM8010's LDO inputs (declared as
+			 * vdd-l1-l2 / vdd-l3-l4 / vdd-l7 on pmic@8 at &i2c5
+			 * below); the three "I" rails are that PMIC's
+			 * LDO7/LDO4/LDO2, so they are real regulator supplies and
+			 * the sensor's own devm_regulator_bulk_get() does the
 			 * sequencing (no dummy regulators).  The phandles also
 			 * give the regulator core the probe ordering: ov08x40
 			 * -EPROBE_DEFERs until qcom_pm8008 has registered the
 			 * LDOs.
 			 */
-			ov08x40: camera@36 {
+			ov08x40: camera@10 {
 				compatible = "ovti,ov08x40";
-				reg = <0x36>;
+				reg = <0x10>;
 
 				/* OV08X40 DOVDD 1.8 V / AVDD 2.8 V / DVDD 1.104 V,
 				 * i.e. PM8010 LDO4 / LDO7 / LDO2.
@@ -613,7 +629,7 @@
  */
 &tlmm {
 	/* Shared camera power enable for both sensor slots (TLMMGPIO_V2 0x6A
-	 * in camf_res_qrd.bin and cami_res_qrd.bin): active high, and the
+	 * in CAMF_RES_QRD.bin and CAMI_RES_QRD.bin): active high, and the
 	 * gate the PM8010 companion PMIC (b94000.i2c 0x08) sits behind.  A hog
 	 * rather than a consumer property because nothing in the DT owns it,
 	 * and it has to be asserted before the PM8010 answers on the bus at
@@ -764,6 +780,25 @@
 	pm8010_0: pmic@8 {
 		compatible = "qcom,pm8010";
 		reg = <0x8>;
+
+		/* Input rails of the LDOs, per CAMF_RES_QRD.bin: the vendor
+		 * front-sensor power sequence votes
+		 * PPP_RESOURCE_ID_BUCK_BOOST1_B_E0 *before* LDO7_I0 /
+		 * LDO4_I0 / LDO2_I0, i.e. BUCK_BOOST1 is the boost those LDOs
+		 * run from.  BUCK_BOOST1 is `vreg_bob1_e0` in the base DTB
+		 * (/soc@0/rsc@18900000/regulators-0/bob1, 2.2-4.224 V,
+		 * RPMH_REGULATOR_MODE_AUTO).
+		 *
+		 * The property names are the supply names pm8008_reg_data[]
+		 * declares — "vdd-l1-l2" (ldo1/ldo2), "vdd-l3-l4"
+		 * (ldo3/ldo4) and "vdd-l7" (ldo7) — and are load-bearing: a
+		 * misspelt one is silently ignored and that rail quietly gets
+		 * a dummy supply.  LDO1/3/5/6 are undescribed, so they keep
+		 * dummy supplies; that is expected.
+		 */
+		vdd-l1-l2-supply = <&vreg_bob1_e0>;
+		vdd-l3-l4-supply = <&vreg_bob1_e0>;
+		vdd-l7-supply = <&vreg_bob1_e0>;
 
 		regulators {
 			/* DVDD of the OV08X40, on the NLD O range
