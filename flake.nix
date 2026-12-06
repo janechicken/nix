@@ -3,6 +3,10 @@
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs?ref=nixos-unstable";
+    # Tracked separately from `nixpkgs` so `nix flake update nixpkgs-t3code`
+    # bumps T3 Code without moving the main pin (and rebuilding linux-mahua /
+    # mesa-mahua). See overlays/t3code.nix.
+    nixpkgs-t3code.url = "github:nixos/nixpkgs?ref=nixos-unstable";
     home-manager = {
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -49,7 +53,9 @@
     }:
     let
       overlayFiles = import ./overlays/default.nix;
-      overlay = nixpkgs.lib.composeManyExtensions (map import overlayFiles);
+      overlay = nixpkgs.lib.composeManyExtensions (
+        (map import overlayFiles) ++ [ (import ./overlays/t3code.nix { inherit inputs; }) ]
+      );
       # For home-manager, pkgs must already have the overlay applied
       # pkgs with the overlay pre-applied, per system. NixOS configs apply the
       # overlay via nixpkgs.overlays; home-manager needs it baked into pkgs.
