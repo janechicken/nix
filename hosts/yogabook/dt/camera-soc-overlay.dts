@@ -3,7 +3,7 @@
  * Lenovo Yoga Slim 7 14Q8Y11 (83QR, Snapdragon X2 Plus / Mahua) —
  * SoC-level camera subsystem: CAMSS + CSIPHY0/4 + CCI0/1 + TLMM pins, plus
  * the front RGB sensor (OmniVision OV08X40) on CSIPHY4 / MCLK4 /
- * CCI0 master 1 (i2c-bus@1, TLMM gpio103/104).
+ * CCI1 master 1 (i2c-bus@1, TLMM gpio235/236 `asc_cci`).
  *
  * Upstream 7.4-rc3 has no camera nodes in glymur.dtsi / mahua.dtsi (the
  * platform DTs stop at camcc), so this overlay supplies the whole SoC side.
@@ -533,63 +533,6 @@
 			clock-frequency = <400000>;
 			#address-cells = <1>;
 			#size-cells = <0>;
-
-			/*
-			 * Front RGB sensor: OmniVision OV08X40, 8 MP,
-			 * 4-lane MIPI D-PHY on CSIPHY4, MCLK4 @ 19.2 MHz,
-			 * XSHUTDOWN on TLMM gpio239.
-			 *
-			 * Address: 7-bit 0x10, i.e. 8-bit 0x20 — what both Lenovo
-			 * sources say: SCFG_FRONT_QRD.bin (the board sensor config for
-			 * the Lenovo subsystem 17AA3801) encodes the slave address as
-			 * 0x20 and
-			 * qsh_camera_ov08x_2.json (qcsensorsconfigcrd8480) has
-			 * slave_config 16.  An earlier revision of this node used
-			 * 0x36 (8-bit 0x6C) from the SEE physical-sensor config
-			 * ov08x_2.pb; that mismatched both vendor blobs and is
-			 * reverted.
-			 *
-			 * Supplies: the vendor power sequence
-			 * (CAMF_RES_QRD.bin) is BUCK_BOOST1_B_E0, LDO7_I0,
-			 * LDO4_I0, LDO2_I0.  BUCK_BOOST1 is `vreg_bob1_e0` in the
-			 * base DTB and feeds the PM8010's LDO inputs (declared as
-			 * vdd-l1-l2 / vdd-l3-l4 / vdd-l7 on pmic@8 at &i2c5
-			 * below); the three "I" rails are that PMIC's
-			 * LDO7/LDO4/LDO2, so they are real regulator supplies and
-			 * the sensor's own devm_regulator_bulk_get() does the
-			 * sequencing (no dummy regulators).  The phandles also
-			 * give the regulator core the probe ordering: ov08x40
-			 * -EPROBE_DEFERs until qcom_pm8008 has registered the
-			 * LDOs.
-			 */
-			ov08x40: camera@10 {
-				compatible = "ovti,ov08x40";
-				reg = <0x10>;
-
-				/* OV08X40 DOVDD 1.8 V / AVDD 2.8 V / DVDD 1.104 V,
-				 * i.e. PM8010 LDO4 / LDO7 / LDO2.
-				 */
-				dovdd-supply = <&vreg_cam_l4>;
-				avdd-supply = <&vreg_cam_l7>;
-				dvdd-supply = <&vreg_cam_l2>;
-
-				reset-gpios = <&tlmm 239 GPIO_ACTIVE_LOW>;
-
-				clocks = <&camcc CAM_CC_MCLK4_CLK>;
-				assigned-clocks = <&camcc CAM_CC_MCLK4_CLK>;
-				assigned-clock-rates = <19200000>;
-
-				pinctrl-names = "default";
-				pinctrl-0 = <&cam_mclk4_default>;
-
-				port {
-					ov08x40_out: endpoint {
-						remote-endpoint = <&csiphy4_in>;
-						data-lanes = <1 2 3 4>;
-						link-frequencies = /bits/ 64 <400000000>;
-					};
-				};
-			};
 		};
 	};
 
@@ -606,20 +549,92 @@
 
 		power-domains = <&camcc CAM_CC_TITAN_TOP_GDSC>;
 
-		/* CCI1 master 0 would need TLMM gpio105/gpio106, but gpio106 is
-		 * the camera PMIC enable (see &tlmm cam-pmic-en-hog), so this
-		 * instance has no usable bus: disabled, no pin states.
+		/* Only master 1 is wired: gpio105/106 (master 0) would need
+		 * gpio106, which is the shared camera PMIC enable (see &tlmm
+		 * cam-pmic-en-hog), so i2c-bus@0 is not described at all.
+		 *
+		 * Master 1 is TLMM gpio235 (SDA) / gpio236 (SCL).  Those two
+		 * pins are the `asc_cci` group in pinctrl-glymur.c (their only
+		 * mux function), which the vendor CCI perf blob names
+		 * `aon_cci_i2c_sda3` / `aon_cci_i2c_scl3`
+		 * (qccamplatform_ext8480/CAMP_PERF_QRD.bin), and
+		 * CAMP_RES_QRD.bin powers _SB.CAMP with cam_cc_cci_1_clk — so
+		 * this is the 4th CCI bus of the SoC and the one the front
+		 * sensor actually sits on.
+		 *
+		 * i2c-qcom-cci only knows the instance-level "default"/"sleep"
+		 * states, hence the two bus pin states are packed here.
 		 */
-		status = "disabled";
+		pinctrl-0 = <&cci1_i2c1_default>;
+		pinctrl-1 = <&cci1_i2c1_sleep>;
+		pinctrl-names = "default", "sleep";
 
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		cci1_i2c0: i2c-bus@0 {
-			reg = <0>;
+		/* Master 1: TLMM gpio235 (SDA) / gpio236 (SCL), asc_cci. */
+		cci1_i2c1: i2c-bus@1 {
+			reg = <1>;
 			clock-frequency = <400000>;
 			#address-cells = <1>;
 			#size-cells = <0>;
+
+				/*
+				 * Front RGB sensor: OmniVision OV08X40, 8 MP,
+				 * 4-lane MIPI D-PHY on CSIPHY4, MCLK4 @ 19.2 MHz,
+				 * XSHUTDOWN on TLMM gpio239.
+				 *
+				 * Address: 7-bit 0x10, i.e. 8-bit 0x20 — what both Lenovo
+				 * sources say: SCFG_FRONT_QRD.bin (the board sensor config for
+				 * the Lenovo subsystem 17AA3801) encodes the slave address as
+				 * 0x20 and
+				 * qsh_camera_ov08x_2.json (qcsensorsconfigcrd8480) has
+				 * slave_config 16.  An earlier revision of this node used
+				 * 0x36 (8-bit 0x6C) from the SEE physical-sensor config
+				 * ov08x_2.pb; that mismatched both vendor blobs and is
+				 * reverted.
+				 *
+				 * Supplies: the vendor power sequence
+				 * (CAMF_RES_QRD.bin) is BUCK_BOOST1_B_E0, LDO7_I0,
+				 * LDO4_I0, LDO2_I0.  BUCK_BOOST1 is `vreg_bob1_e0` in the
+				 * base DTB and feeds the PM8010's LDO inputs (declared as
+				 * vdd-l1-l2 / vdd-l3-l4 / vdd-l7 on pmic@8 at &i2c5
+				 * below); the three "I" rails are that PMIC's
+				 * LDO7/LDO4/LDO2, so they are real regulator supplies and
+				 * the sensor's own devm_regulator_bulk_get() does the
+				 * sequencing (no dummy regulators).  The phandles also
+				 * give the regulator core the probe ordering: ov08x40
+				 * -EPROBE_DEFERs until qcom_pm8008 has registered the
+				 * LDOs.
+				 */
+				ov08x40: camera@10 {
+					compatible = "ovti,ov08x40";
+					reg = <0x10>;
+
+					/* OV08X40 DOVDD 1.8 V / AVDD 2.8 V / DVDD 1.104 V,
+					 * i.e. PM8010 LDO4 / LDO7 / LDO2.
+					 */
+					dovdd-supply = <&vreg_cam_l4>;
+					avdd-supply = <&vreg_cam_l7>;
+					dvdd-supply = <&vreg_cam_l2>;
+
+					reset-gpios = <&tlmm 239 GPIO_ACTIVE_LOW>;
+
+					clocks = <&camcc CAM_CC_MCLK4_CLK>;
+					assigned-clocks = <&camcc CAM_CC_MCLK4_CLK>;
+					assigned-clock-rates = <19200000>;
+
+					pinctrl-names = "default";
+					pinctrl-0 = <&cam_mclk4_default>;
+
+					port {
+						ov08x40_out: endpoint {
+							remote-endpoint = <&csiphy4_in>;
+							data-lanes = <1 2 3 4>;
+							link-frequencies = /bits/ 64 <400000000>;
+						};
+					};
+				};
 		};
 	};
 };
@@ -630,17 +645,22 @@
  * Function names are the ones exported by pinctrl-glymur.c:
  *   cci_i2c_sda = gpio101, 103, 105
  *   cci_i2c_scl = gpio102, 104, 106
+ *   asc_cci     = gpio235, 236
  *   cam_mclk    = gpio96..99
  *   cam_asc_mclk4 = gpio100
  * Each CCI instance drives *two* i2c buses, one per pin pair, exactly like the
- * reference sm8550/sm8650 ac15000/ac16000 layout:
+ * reference sm8550/sm8650 ac15000/ac16000 layout.  Glymur has a 4th CCI bus on
+ * the camera-ASC pin pair, which is a separate mux function (`asc_cci`, named
+ * `aon_cci_i2c_sda3`/`aon_cci_i2c_scl3` in CAMP_PERF_QRD.bin) rather than
+ * `cci_i2c_sda`/`cci_i2c_scl`:
  *   gpio101/102 -> cci0 / i2c-bus@0  (unused here)
- *   gpio103/104 -> cci0 / i2c-bus@1  (OV08X40, this board)
- *   gpio105/106 -> cci1 / i2c-bus@0  (unusable: gpio106 is cam-pmic-en)
+ *   gpio103/104 -> cci0 / i2c-bus@1  (unused here)
+ *   gpio105/106 -> cci1 / i2c-bus@0  (not described: gpio106 is cam-pmic-en)
+ *   gpio235/236 -> cci1 / i2c-bus@1  (OV08X40, this board; `asc_cci`)
  * The camera module repurposes gpio106 as a shared plain-GPIO enable line
  * (TLMMGPIO_V2 0x6A in both the front and the aux sensor resource blobs), so
  * it is deliberately not muxed to cci_i2c_scl here; that pin conflict is why
- * cci1 is not enabled.
+ * cci1 master 0 is left out.
  *
  * MCLK4 lives on the dedicated camera-ASC pin gpio100 and is claimed by the
  * ov08x40 node above; the other MCLK states stay unreferenced until their
@@ -727,6 +747,21 @@
 			drive-strength = <2>;
 			bias-pull-down;
 		};
+	};
+
+	/* CCI1 master 1 (i2c-bus@1): gpio235/236, the `asc_cci` pair. */
+	cci1_i2c1_default: cci1-i2c1-default-state {
+		pins = "gpio235", "gpio236";
+		function = "asc_cci";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	cci1_i2c1_sleep: cci1-i2c1-sleep-state {
+		pins = "gpio235", "gpio236";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
 	};
 
 	cam_mclk0_default: cam-mclk0-default-state {

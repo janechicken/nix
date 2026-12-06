@@ -80,10 +80,14 @@ Idle (well over 5 s) → play: must come back clean, no `-61`/`-ENODATA` dropout
   (`vdd-l1-l2`/`vdd-l3-l4`/`vdd-l7`) wired to `vreg_bob1_e0`, the
   `BUCK_BOOST1_B_E0` parent rail named by `CAMF_RES_QRD.bin`.
   `systemd.services.mahua-camera-pmic` is deleted. The sensor sits on
-  `cci0`/`i2c-bus@1` = TLMM `gpio103`/`gpio104` (`cci0` master 1, matching the
-  `sm8550`/`sm8650` `ac15000` pin layout); `cci@ac16000` is `status = "disabled"`
-  because `cci1` master 0 (`gpio105/106`) collides with the `cam-pmic-en` hog on
-  `gpio106`. Nothing left to do here except the §1 reboot check.
+  `cci1`/`i2c-bus@1` (`cci@ac16000`, enabled — no `status` property) = TLMM
+  `gpio235`/`gpio236`, i.e. the **4th CCI bus**: `pinctrl-glymur.c` gives that
+  pair the `asc_cci` function (not `cci_i2c_sda`/`scl`), and the vendor blobs
+  name it `aon_cci_i2c_sda3`/`aon_cci_i2c_scl3` (`CAMP_PERF_QRD.bin`) under the
+  `cam_cc_cci_1_clk`-powered `_SB.CAMP` (`CAMP_RES_QRD.bin`). `cci1` master 0
+  (`gpio105/106`) is not described at all because `gpio106` is the `cam-pmic-en`
+  hog, and `cci0` keeps both of its buses empty (`gpio101/102`, `gpio103/104`).
+  Nothing left to do here except the §1 reboot check.
 - **Aux IR / presence camera** (`st,vd55g0` on CSIPHY0 `phy@ace4000`,
   `cam_cc_mclk0_clk`, reset GPIO 109, `LDO1/3/4`): no mainline driver in
   7.4-rc3 (only `st-vd55g1`/`vd55g4`/`vd65g4`). `phy@ace4000` stays
