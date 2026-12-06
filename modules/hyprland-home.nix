@@ -27,7 +27,9 @@
 #     `primaryMonitor` owns the cursor at startup (`cursor.default_monitor`) and
 #     is XWayland's `xrandr --primary`
 #   - grim + slurp + satty screenshots (Print = monitor, CTRL+Print = region,
-#     SHIFT+Print = monitor straight into satty)
+#     SHIFT+Print = monitor straight into satty); the region mode freezes every
+#     output with wayfreeze while slurp's selection is dragged, so the frozen
+#     frame is exactly what grim captures
 #   - Window minimize/restore via the hidden special:minimized workspace, tagged
 #     per originating workspace (`minimized-ws-<N>`) so a workspace's restore
 #     bind gets its own windows back; keyboard + mouse resizing (resizeactive on
@@ -562,18 +564,24 @@ let
 
   # Screenshots: grim captures, satty annotates. `monitor` is the instant
   # AwesomeWM-style Print (capture the focused output, copy it, notify), the two
-  # editing modes pipe grim straight into satty, which copies on Enter and saves
+  # editing modes hand grim's capture to satty, which copies on Enter and saves
   # through its own `output-filename` (see the satty config.toml below).
+  # `region` freezes every output with wayfreeze first, so the compositor shows
+  # a still frame while slurp's selection is dragged and grim captures that same
+  # still frame (no tearing, no cursor, nothing moving under the selection).
   screenshotScript = pkgs.writeShellApplication {
     name = "hypr-screenshot";
     runtimeInputs = [
       pkgs.grim
       pkgs.slurp
       pkgs.satty
+      pkgs.wayfreeze
       pkgs.wl-clipboard
       pkgs.libnotify
       pkgs.jq
       pkgs.hyprland
+      pkgs.coreutils
+      pkgs.util-linux
     ];
     text = ''
       action="''${1:-monitor}"
@@ -594,10 +602,53 @@ let
           notify-send -i "$file" "Screenshot saved" "$file"
           ;;
         region)
+          # Only one freeze at a time; the lock is dropped before satty opens, so
+          # an open annotation window never blocks the next screenshot.
+          exec 9>"''${XDG_RUNTIME_DIR:-/tmp}/hypr-screenshot-freeze.lock"
+          flock -n 9 || exit 0
+
+          tmp="$(mktemp --suffix=.png)"
+          wf_pid=""
+          cleanup() {
+            if [ -n "$wf_pid" ]; then
+              kill "$wf_pid" 2>/dev/null || true
+              wait "$wf_pid" 2>/dev/null || true
+            fi
+            rm -f "$tmp"
+          }
+          trap cleanup EXIT
+
+          # wayfreeze freezes all outputs and then runs `_capture-region` on top
+          # of the frozen overlay; that arm kills wayfreeze when it is done, so
+          # the `wait` below returns only once the overlay is really gone. The
+          # subshell `exec`s into wayfreeze, so `$!` *is* wayfreeze's pid and
+          # `$BASHPID` (the subshell's pid) is the same number: `env` rather than
+          # an assignment keeps that pid out of the subshell's shellcheck scope.
+          export HYPR_SCREENSHOT_TMP="$tmp"
+          (
+            exec env HYPR_WAYFREEZE_PID="$BASHPID" wayfreeze --hide-cursor --after-freeze-cmd "$0 _capture-region"
+          ) &
+          wf_pid=$!
+          wait "$wf_pid" 2>/dev/null || true
+          wf_pid=""
+          exec 9>&-
+
+          # Empty file = cancelled selection, or wayfreeze never came up.
+          if [[ -s "$tmp" ]]; then
+            satty -f "$tmp"
+          fi
+          ;;
+        _capture-region)
+          # Internal: runs inside wayfreeze's `--after-freeze-cmd`, on top of the
+          # frozen overlay. The EXIT trap kills wayfreeze whether slurp is
+          # cancelled (Escape), returns no geometry, or grim succeeds/fails.
+          wf_pid="''${HYPR_WAYFREEZE_PID:?}"
+          tmp="''${HYPR_SCREENSHOT_TMP:?}"
+          trap 'kill "$wf_pid" 2>/dev/null || true' EXIT
           # slurp exits non-zero when the selection is cancelled (Escape).
           geom="$(slurp)" || exit 0
           [ -n "$geom" ] || exit 0
-          grim -g "$geom" - | satty -f -
+          grim -g "$geom" "$tmp"
           ;;
         monitor-edit)
           grim -o "$(focused_output)" - | satty -f -
@@ -2372,9 +2423,9 @@ let
       no_initial_focus = true,
     })
 
-    -----------------------------
-    ---- LAYER RULES (glass) ----
-    -----------------------------
+    ----------------------
+    ---- LAYER RULES ----
+    ----------------------
     ${lib.optionalString cfg.liquidGlass ''
       -- Frosted glass: blur whatever sits behind the translucent SwayOSD
       -- windows and the pop-out Quickshell tray card (namespace
@@ -2388,6 +2439,17 @@ let
         ignore_alpha = 0.2,
       })
     ''}
+
+    -- Screenshot freeze (always on, independent of liquidGlass): wayfreeze
+    -- draws a still frame of every output as an overlay layer and slurp draws
+    -- its `selection` overlay on top of it. `no_anim` makes both appear and
+    -- disappear instantaneously — a layer fade would otherwise leave a
+    -- half-faded freeze/selection visible while grim captures.
+    hl.layer_rule({
+      name = "screenshot-freeze",
+      match = { namespace = "^(wayfreeze|selection)$" },
+      no_anim = true,
+    })
 
   '';
 in
@@ -2546,10 +2608,12 @@ in
       [
         wl-clipboard
         cliphist
-        # Screenshots: grim captures, slurp selects the region, satty annotates
-        # (see screenshotScript above).
+        # Screenshots: grim captures, slurp selects the region, wayfreeze holds
+        # the screen still while selecting, satty annotates (see
+        # screenshotScript above).
         grim
         slurp
+        wayfreeze
         satty
         libnotify
         # Waybar TUI launcher: click on bluetooth opens this in a
