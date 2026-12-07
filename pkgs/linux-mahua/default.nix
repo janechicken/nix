@@ -79,6 +79,14 @@ buildLinux (
         name = "mfd-qcom-pm8008-irq-less-pm8010";
         patch = ./patches/0015-mfd-qcom-pm8008-support-irq-less-pm8010.patch;
       }
+      {
+        name = "firmware-qcom-scm-allow-qseecom-lenovo-yoga-slim7-14q8y11";
+        patch = ./patches/0016-firmware-qcom-scm-allow-qseecom-on-lenovo-yoga-slim7-14q8y11.patch;
+      }
+      {
+        name = "dts-qcom-mahua-lenovo-yoga-slim7-14q8y11-uefi-rtc-info";
+        patch = ./patches/0017-arm64-dts-qcom-mahua-14q8y11-use-uefi-rtc-info.patch;
+      }
     ];
 
     # Allow 7.4-rc3 Kconfig differences against nixpkgs common-config.nix

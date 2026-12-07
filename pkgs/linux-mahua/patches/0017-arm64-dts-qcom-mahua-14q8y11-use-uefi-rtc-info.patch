@@ -1,0 +1,30 @@
+From: Mahua Bring-up <mahua@local>
+Subject: [PATCH] arm64: dts: qcom: mahua: Use UEFI RTC info on Yoga Slim 7 14Q8Y11
+
+The PMK8850 RTC on the Lenovo Yoga Slim 7 14Q8Y11 only holds an offset
+from the PMIC's power-on time, so exposing it directly reports a 1970
+date and rejects set_time() with -ENODEV. The real wall clock lives in
+the UEFI RTCInfo variable, which is readable/writable once
+qcom_qseecom_uefisecapp has registered the EFI runtime variable
+services.
+
+Add qcom,uefi-rtc-info next to qcom,no-alarm, matching the other Glymur
+machines (glymur-hp-elitebook-x-g2q.dts, glymur-qcb.dts). rtc-pm8xxx
+then defers probe until efivar_is_available() and reads/writes the
+UEFI RTCInfo offset instead of the raw PMIC counter.
+---
+ arch/arm64/boot/dts/qcom/mahua-lenovo-yoga-slim7-14q8y11.dts | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/mahua-lenovo-yoga-slim7-14q8y11.dts b/arch/arm64/boot/dts/qcom/mahua-lenovo-yoga-slim7-14q8y11.dts
+index 3ce7e87..64dc88d 100644
+--- a/arch/arm64/boot/dts/qcom/mahua-lenovo-yoga-slim7-14q8y11.dts
++++ b/arch/arm64/boot/dts/qcom/mahua-lenovo-yoga-slim7-14q8y11.dts
+@@ -938,6 +938,7 @@ misc_3p3_reg_en: misc-3p3-reg-en-state {
+ 
+ &pmk8850_rtc {
+ 	qcom,no-alarm;
++	qcom,uefi-rtc-info;
+ };
+ 
+ &remoteproc_adsp {
