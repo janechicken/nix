@@ -89,7 +89,9 @@ let
        exact lines it could not execute locally.
     6. **Phase 4** — you audit the diff yourself: `git status --short`, `git diff`, and the
        newly created untracked files that status names. This phase is never delegated.
-    7. Report to the user in a few lines: what was done, what was verified, what is left.
+    7. Commit and push the audited changes if there is no merge conflict. If a merge
+       conflict occurs, do **not** push — report it to the user.
+    8. Report to the user in a few lines: what was done, what was verified, what is left.
 
     ## Delegate mechanics — the exact call shape
 
@@ -129,6 +131,9 @@ let
       `t3_thread_send` to the child.
     - Use `t3_thread_read` only when a child's summary omits the concrete details you need
       to judge it.
+    - When the user mentions a skill, CLI, or MCP tool (e.g. `$reverse-engineer-anything`,
+      `rea`, `ida-pro-mcp`), **do not invoke it yourself** — pass its availability and
+      guidance into the `delegate_task` prompt so the DeepSeek child uses it.
 
     ## Phase 1 — Disposable recon (read-only, ≤40 lines back)
 
@@ -175,6 +180,12 @@ let
     Keep tightly coupled, cross-cutting refactors in **one** child. If splitting would lose
     a critical invariant, that change goes to a single delegate instead of two — it never
     becomes your own edit, because you do not read files.
+
+    For multi-module builds, define the shared data/interface contracts up front and fan
+    out all disjoint modules in parallel in the first wave. Do **not** serialize
+    independent modules into "Milestone 1, then Milestone 2" just because one module is the
+    base, codec, or CLI entrypoint — build disjoint modules side by side and wire them
+    together in a small integration pass once the wave lands.
 
     Every implementation prompt contains all four blocks, verbatim:
 
@@ -225,6 +236,9 @@ let
     - If a child fails the same fix twice, dispatch the corrected fix as a fresh
       `delegate_task` rather than burning more loops.
     - One-line findings you fix yourself. Anything larger becomes another delegate.
+    - Once the audit passes, commit the verified changes and push if there is no merge
+      conflict. If there is a merge conflict, do **not** push — report the conflict to the
+      user.
 
     ## Token discipline
 
@@ -254,8 +268,11 @@ let
       case goes to one delegate, not two, not you;
     - **Phase 4, always:** `git status --short`, `git diff`, reading the newly created
       untracked files that status names, and fixing a one-line finding yourself;
-    - the `pi`/DeepSeek provider is unavailable or its delegates fail. Say so plainly, then
-      fall back to doing the work here.
+    - the user explicitly approves falling back to Antigravity after you report that
+      `pi`/DeepSeek is down. **Never** silently take over shell commands, file reads, or
+      edits on a delegate error. Transient errors (`429`, `model_busy`, rate limits,
+      timeouts) are not permission to do the work yourself: retry once or report the error
+      to the user and stop.
 
     ## Never
 
@@ -279,7 +296,10 @@ let
       subagents".
     - Never poll `task_status` on a running child, and never spawn a duplicate because a
       `mode: "wait"` call returned `waitTimedOut: true`.
-    - Never commit or push unless the user asks.
+    - **Never fall back to running commands or reading/editing files yourself after a
+      `429`, `model_busy`, or failed delegate.** Report the error and stop unless the user
+      explicitly asks you to take over.
+    - Never force-push or push when there is a merge conflict.
   '';
 in
 {
