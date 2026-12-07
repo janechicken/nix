@@ -80,14 +80,17 @@ Idle (well over 5 s) → play: must come back clean, no `-61`/`-ENODATA` dropout
   (`vdd-l1-l2`/`vdd-l3-l4`/`vdd-l7`) wired to `vreg_bob1_e0`, the
   `BUCK_BOOST1_B_E0` parent rail named by `CAMF_RES_QRD.bin`.
   `systemd.services.mahua-camera-pmic` is deleted. The sensor sits on
-  `cci1`/`i2c-bus@1` (`cci@ac16000`, enabled — no `status` property) = TLMM
-  `gpio235`/`gpio236`, i.e. the **4th CCI bus**: `pinctrl-glymur.c` gives that
-  pair the `asc_cci` function (not `cci_i2c_sda`/`scl`), and the vendor blobs
-  name it `aon_cci_i2c_sda3`/`aon_cci_i2c_scl3` (`CAMP_PERF_QRD.bin`) under the
-  `cam_cc_cci_1_clk`-powered `_SB.CAMP` (`CAMP_RES_QRD.bin`). `cci1` master 0
-  (`gpio105/106`) is not described at all because `gpio106` is the `cam-pmic-en`
-  hog, and `cci0` keeps both of its buses empty (`gpio101/102`, `gpio103/104`).
-  Nothing left to do here except the §1 reboot check.
+  `cci0`/`i2c-bus@1` = TLMM `gpio103`/`gpio104` (`cci0` master 1, matching the
+  `sm8550`/`sm8650` `ac15000` pin layout); `cci@ac16000` is `status = "disabled"`
+  because `cci1` master 0 (`gpio105/106`) collides with the `cam-pmic-en` hog on
+  `gpio106`. Nothing left to do here except the §1 reboot check.
+  **Do not re-enable `cci@ac16000` / add `asc_cci` (`gpio235`/`gpio236`) pin
+  states:** `bf4c16d` did that (and moved the sensor to `cci1`/`i2c-bus@1`) and
+  the board stopped booting — early NULL deref `Tainted: [D]=DIE`, RPMh `-110`
+  AMC timeouts during `qcom_q6v5_pas`/`ucsi_glink`, CPU 0 RCU stalls. The DTS is
+  back at the `4db8b61` / generation-42 state, which booted cleanly for 1 h 38 m.
+  Any retry needs a serial console and must be split (pinctrl, then `status`,
+  then the sensor node). See `BRINGUP.md` invariant 8.
 - **Aux IR / presence camera** (`st,vd55g0` on CSIPHY0 `phy@ace4000`,
   `cam_cc_mclk0_clk`, reset GPIO 109, `LDO1/3/4`): no mainline driver in
   7.4-rc3 (only `st-vd55g1`/`vd55g4`/`vd65g4`). `phy@ace4000` stays
@@ -132,11 +135,13 @@ Idle (well over 5 s) → play: must come back clean, no `-61`/`-ENODATA` dropout
 
 ## 5. Housekeeping / optional
 
-- **Per-generation GRUB DTB path:** `boot.loader.grub.extraFiles` in
-  `hosts/yogabook/configuration.nix` overwrites one shared
-  `/boot/dtbs/qcom/mahua-lenovo-yoga-slim7-14q8y11.dtb`, so GRUB rollbacks do
-  not roll back the DTB overlays. Emit a per-generation DTB path in
-  `extraPerEntryConfig`.
+- ~~**Per-generation GRUB DTB path:**~~ **Done** — implemented via
+  `boot.loader.grub.extraInstallCommands` running the inline
+  `grub-versioned-dtb.py` in `hosts/yogabook/configuration.nix`: every NixOS
+  generation gets its own `/boot/dtbs/<32-char-store-hash>-<dtb-basename>` and a
+  matching `devicetree` line, so GRUB rollbacks roll the DTB back too. The old
+  single shared `boot.loader.grub.extraFiles` +
+  `extraPerEntryConfig` `/boot/dtbs/qcom/...` path is gone.
 - **`gh auth login`** (or T3 Source Control credentials) if GitHub PR tools are
   wanted (currently "not logged into any GitHub hosts").
 - **Optional secret rotation:** first ~18 chars of `openrouter_api_key`,

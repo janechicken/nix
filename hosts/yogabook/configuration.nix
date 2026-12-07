@@ -20,6 +20,217 @@
   ...
 }:
 
+let
+  # Per-generation hashed DTB loader; see boot.loader.grub.extraInstallCommands.
+  grubVersionedDtb = pkgs.writeText "grub-versioned-dtb.py" ''
+    #!/usr/bin/env python3
+    """Stage one hashed board DTB per NixOS generation and point GRUB at it.
+
+    NixOS's install-grub.pl ignores hardware.deviceTree.name, and GRUB has no
+    way to know which generation a shared /boot/dtbs/... file belongs to.  This
+    post-install step copies each generation's own DTB to
+    <boot>/dtbs/<store-hash>-<basename> and emits a matching per-entry
+    `devicetree` line right after the `initrd` line, so rebuilding never
+    overwrites the DTB a previously installed generation boots with.
+
+    Usage: grub-versioned-dtb.py [BOOT_DIR] DTB_NAME
+           BOOT_DIR=... grub-versioned-dtb.py DTB_NAME
+
+    BOOT_DIR defaults to /boot (overridable via the BOOT_DIR environment
+    variable, which wins over the positional argument, for testing).  When
+    BOOT_DIR is set, pass exactly one positional argument -- the DTB name --
+    since the first positional is then always taken as DTB_NAME, never as
+    BOOT_DIR.
+    """
+
+    import os
+    import re
+    import shutil
+    import sys
+
+    STORE_HASH_RE = re.compile(r"^/nix/store/([0-9a-z]{32})-")
+    HASHED_DTB_RE = re.compile(r"^[0-9a-z]{32}-.*\.dtb$")
+    MENUENTRY_RE = re.compile(r"^\s*menuentry\s")
+    SUBMENU_RE = re.compile(r"^\s*submenu\s")
+    LINUX_RE = re.compile(r"^\s*linux\s+(\S+)\s+(.*)$")
+    INIT_RE = re.compile(r"init=/nix/store/([^/\s]+)/init(?:\s|$)")
+    DEVICETREE_RE = re.compile(r"^\s*devicetree\b")
+
+
+    def die(msg):
+        sys.stderr.write("grub-versioned-dtb: error: " + msg + "\n")
+        sys.exit(1)
+
+
+    def note(msg):
+        sys.stdout.write("grub-versioned-dtb: " + msg + "\n")
+
+
+    def find_menuentries(lines):
+        """Return [(start, end)] inclusive line ranges of menuentry blocks.
+
+        Works for top-level entries and for entries nested in a `submenu`, and
+        ignores every other block (if/else/fi, functions, ...).
+        """
+        entries = []
+        stack = []
+        for i, line in enumerate(lines):
+            stripped = line.strip()
+            if stripped.endswith("{") and (MENUENTRY_RE.match(line) or SUBMENU_RE.match(line)):
+                stack.append([bool(MENUENTRY_RE.match(line)), i])
+                continue
+            if not stack:
+                continue
+            if stripped.count("{") - stripped.count("}") < 0:
+                is_entry, start = stack.pop()
+                if is_entry:
+                    entries.append((start, i))
+        return entries
+
+
+    def rewrite_entry(lines, start, end, prefix, dtb_file):
+        """Drop stale devicetree lines and add one after the entry's initrd line."""
+        block = lines[start:end + 1]
+        initrd_idx = None
+        indent = None
+        for j, line in enumerate(block):
+            stripped = line.strip()
+            if stripped.startswith("initrd ") or stripped == "initrd":
+                initrd_idx = j
+                indent = line[: len(line) - len(line.lstrip())]
+                break
+        if initrd_idx is None:
+            die("menuentry at line " + str(start + 1) + " has no initrd line")
+
+        new_block = []
+        for j, line in enumerate(block):
+            if DEVICETREE_RE.match(line):
+                continue
+            new_block.append(line)
+            if j == initrd_idx:
+                new_block.append(indent + "devicetree " + prefix + "/dtbs/" + dtb_file)
+        return new_block
+
+
+    def main():
+        dtb_name = None
+        args = sys.argv[1:]
+        boot_dir = os.environ.get("BOOT_DIR")
+        if boot_dir is None and len(args) > 1:
+            boot_dir, args = args[0], args[1:]
+        if boot_dir is None:
+            boot_dir = "/boot"
+        if args:
+            dtb_name = args[0]
+        if not dtb_name:
+            die("missing device tree name argument")
+
+        cfg = os.path.join(boot_dir, "grub", "grub.cfg")
+        try:
+            with open(cfg, "r", encoding="utf-8", errors="surrogateescape") as handle:
+                lines = handle.read().splitlines()
+        except OSError as exc:
+            die("cannot read " + cfg + ": " + str(exc))
+
+        entries = find_menuentries(lines)
+        if not entries:
+            die("no GRUB menuentry found in " + cfg)
+
+        dtbs_dir = os.path.join(boot_dir, "dtbs")
+        os.makedirs(dtbs_dir, exist_ok=True)
+        dtb_base = os.path.basename(dtb_name)
+
+        # Phase 1: resolve every NixOS entry's DTB and stage it under its hash.
+        plan = []
+        referenced = set()
+        for start, end in entries:
+            block = lines[start:end + 1]
+            kernel_path = None
+            generation = None
+            for line in block:
+                match = LINUX_RE.match(line)
+                if not match:
+                    continue
+                candidate = match.group(1)
+                init = INIT_RE.search(match.group(2))
+                if "/kernels/" in candidate and init:
+                    kernel_path = candidate
+                    generation = init.group(1)
+                    break
+            if generation is None:
+                continue
+
+            prefix = kernel_path.split("/kernels/", 1)[0]
+            source = os.path.realpath("/nix/store/" + generation + "/dtbs/" + dtb_name)
+            if not os.path.isfile(source):
+                die("device tree of generation " + generation + " not found: " + source)
+            match = STORE_HASH_RE.match(source)
+            if not match:
+                die("cannot extract store hash from " + source)
+
+            hashed = match.group(1) + "-" + dtb_base
+            dest = os.path.join(dtbs_dir, hashed)
+            if not os.path.exists(dest):
+                tmp = dest + ".tmp"
+                try:
+                    shutil.copyfile(source, tmp)
+                    os.chmod(tmp, 0o644)
+                    os.replace(tmp, dest)
+                except OSError as exc:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+                    die("cannot stage " + dest + ": " + str(exc))
+                note("staged " + hashed + " (generation " + generation + ")")
+            else:
+                note("reused " + hashed + " (generation " + generation + ")")
+            referenced.add(hashed)
+            plan.append((start, end, prefix, hashed))
+
+        if not plan:
+            die("no NixOS boot entries (linux ... /kernels/... init=/nix/store/.../init) found in " + cfg)
+
+        # Phase 2: rewrite grub.cfg in memory; nothing is written before this point.
+        new_lines = []
+        cursor = 0
+        for start, end, prefix, hashed in plan:
+            new_lines.extend(lines[cursor:start])
+            new_lines.extend(rewrite_entry(lines, start, end, prefix, hashed))
+            cursor = end + 1
+        new_lines.extend(lines[cursor:])
+
+        if new_lines != lines:
+            text = "\n".join(new_lines) + "\n"
+            tmp_cfg = cfg + ".tmp"
+            try:
+                with open(tmp_cfg, "w", encoding="utf-8", errors="surrogateescape") as handle:
+                    handle.write(text)
+                os.replace(tmp_cfg, cfg)
+            except OSError as exc:
+                if os.path.exists(tmp_cfg):
+                    os.unlink(tmp_cfg)
+                die("cannot rewrite " + cfg + ": " + str(exc))
+            note("updated " + cfg)
+        else:
+            note("unchanged " + cfg)
+
+        # Phase 3: garbage-collect unreferenced hashed DTBs (never qcom/ or unhashed).
+        for name in sorted(os.listdir(dtbs_dir)):
+            if not HASHED_DTB_RE.match(name) or name in referenced:
+                continue
+            path = os.path.join(dtbs_dir, name)
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            try:
+                os.unlink(path)
+            except OSError as exc:
+                die("cannot remove stale " + path + ": " + str(exc))
+            note("removed stale " + name)
+
+
+    if __name__ == "__main__":
+        main()
+  '';
+in
 {
   imports = [
     ./hardware-configuration.nix
@@ -193,9 +404,10 @@
   programs.obs-studio.enableVirtualCamera = lib.mkForce false;
 
   # Hardware Device Tree for Lenovo Yoga Slim 7 14Q8Y11 (Mahua).
-  # hardware.deviceTree only selects the DTB package; NixOS's install-grub.pl
-  # ignores hardware.deviceTree.name entirely, so GRUB gets the DTB through
-  # boot.loader.grub.extraFiles + extraPerEntryConfig below.
+  # hardware.deviceTree only selects (and overlays) the DTB package; NixOS's
+  # install-grub.pl ignores hardware.deviceTree.name entirely, so the
+  # `devicetree` lines in /boot/grub/grub.cfg are written by the per-generation
+  # hashed DTB step in boot.loader.grub.extraInstallCommands below.
   #
   # Overlays: `dt/camera-soc-overlay.dts` adds the SoC-level camera stack
   # (CAMSS, CSIPHY0/1/4, CCI0/1 and their TLMM pins) that upstream glymur.dtsi /
@@ -482,18 +694,33 @@
       efiInstallAsRemovable = true;
       copyKernels = true;
       device = "nodev";
-      # NixOS's install-grub.pl ignores hardware.deviceTree.name, so explicitly
-      # stage the Mahua board DTB onto /boot and emit `devicetree` per entry.
-      extraFiles."dtbs/qcom/mahua-lenovo-yoga-slim7-14q8y11.dtb" =
-        "${config.hardware.deviceTree.package}/qcom/mahua-lenovo-yoga-slim7-14q8y11.dtb";
-      # Must use `($drive1)/...`, NOT `@bootRoot@/...`: install-grub.pl
-      # substitutes @bootRoot@ (-> `($drive1)/`) only for the default entry, then
-      # emits the submenu generations afterwards, leaving literal `@bootRoot@`
-      # in every submenu entry. `$grubBoot` is always the first GrubFs() call
-      # (`search --set=drive1 --fs-uuid ...` right above this line), so
-      # `($drive1)/dtbs/...` resolves the ESP reliably even when USB drives
-      # shift `(hd0)` / `(hd1)`.
-      extraPerEntryConfig = "devicetree ($drive1)/dtbs/qcom/mahua-lenovo-yoga-slim7-14q8y11.dtb";
+      # Per-generation hashed DTB staging (grubVersionedDtb, top of this file).
+      #
+      # A single shared `/boot/dtbs/qcom/<dtb>` (the previous
+      # `extraFiles` + `extraPerEntryConfig` approach) meant every menu entry
+      # loaded the same file, and every rebuild silently replaced the DTB that
+      # already-installed generations boot with -- so booting gen 38 after a
+      # gen 42 rebuild handed the old kernel a new device tree.
+      #
+      # Instead this runs after install-grub.pl (same `set -e` shell, so a
+      # failure aborts the switch) and, for every NixOS menu entry, copies that
+      # generation's own `/nix/store/<gen>/dtbs/qcom/<dtb>` to
+      # `/boot/dtbs/<32-char-store-hash>-<basename>` and rewrites the entry to
+      # `devicetree <prefix>/dtbs/<hash>-<basename>` right after its `initrd`
+      # line. <prefix> is copied verbatim from the entry's `linux` line
+      # (`($drive1)`, or `($drive1)/boot` if /boot were a directory instead of
+      # its own filesystem) -- `@bootRoot@` is unusable here because
+      # install-grub.pl substitutes it only for the default entry and leaves it
+      # literal in the submenu generations. The store hash comes from the
+      # resolved DTB (`.../dtbs` symlinks to the kernel's device-tree-overlays
+      # output), so generations whose DTB is unchanged share one file.
+      #
+      # It is idempotent and conservative: existing hashed DTBs are never
+      # overwritten, stale `devicetree` lines inside NixOS entries are replaced
+      # rather than duplicated, non-NixOS entries (Reboot/Poweroff) are left
+      # untouched, unreferenced hashed DTBs are garbage-collected, and
+      # `/boot/dtbs/qcom/` plus every unhashed file is never touched.
+      extraInstallCommands = "${pkgs.python3}/bin/python3 ${grubVersionedDtb} ${config.hardware.deviceTree.name}";
       extraEntries = ''
         menuentry "Reboot" {
             reboot
