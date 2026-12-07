@@ -87,6 +87,10 @@ buildLinux (
         name = "dts-qcom-mahua-lenovo-yoga-slim7-14q8y11-uefi-rtc-info";
         patch = ./patches/0017-arm64-dts-qcom-mahua-14q8y11-use-uefi-rtc-info.patch;
       }
+      {
+        name = "rtc-pm8xxx-handle-missing-uefi-rtc-info-variable";
+        patch = ./patches/0018-rtc-pm8xxx-handle-missing-uefi-rtc-info-variable.patch;
+      }
     ];
 
     # Allow 7.4-rc3 Kconfig differences against nixpkgs common-config.nix

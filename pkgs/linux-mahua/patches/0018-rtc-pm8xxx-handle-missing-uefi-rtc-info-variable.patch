@@ -1,0 +1,41 @@
+From: Mahua Bring-up <mahua@local>
+Subject: [PATCH] rtc: pm8xxx: Handle missing UEFI RTCInfo variable
+
+On the Lenovo Yoga Slim 7 14Q8Y11 (83QR, Snapdragon X2 Plus / Mahua) the
+UEFI RTCInfo variable does not exist until userspace has written the wall
+clock once. pm8xxx_rtc_read_uefi_offset() therefore turns the
+EFI_NOT_FOUND status returned by efivar_get_variable() into -ENOENT on the
+first boot, which propagates out of pm8xxx_rtc_probe_offset() and makes
+rtc-pm8xxx fail to probe with that error. Without the RTC node the machine
+has no /dev/rtc0 and no wall clock at all, and set_time() never gets a
+chance to create the variable.
+
+A missing variable is not an error: it just means no offset has been
+stored yet. Treat EFI_NOT_FOUND as "offset 0", leaving rtc_dd->offset and
+the zeroed rtc_dd->rtc_info untouched, so probe succeeds and use_uefi
+stays true. The first set_time() then falls through
+pm8xxx_rtc_update_offset() (offset differs from 0 by more than the 30 s
+drift threshold) into pm8xxx_rtc_write_uefi_offset(), which creates the
+variable via efivar_set_variable().
+
+Other EFI failures still abort probe as before.
+---
+ drivers/rtc/rtc-pm8xxx.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/drivers/rtc/rtc-pm8xxx.c b/drivers/rtc/rtc-pm8xxx.c
+index 40b6b62..c3ad73b 100644
+--- a/drivers/rtc/rtc-pm8xxx.c
++++ b/drivers/rtc/rtc-pm8xxx.c
+@@ -109,6 +109,11 @@ static int pm8xxx_rtc_read_uefi_offset(struct pm8xxx_rtc *rtc_dd)
+ 				     &size, rtc_info);
+ 	efivar_unlock();
+ 
++	if (status == EFI_NOT_FOUND) {
++		dev_info(dev, "UEFI RTCInfo variable not found, defaulting offset to 0\n");
++		return 0;
++	}
++
+ 	if (status != EFI_SUCCESS) {
+ 		dev_dbg(dev, "failed to read UEFI offset: %lu\n", status);
+ 		return efi_status_to_err(status);
