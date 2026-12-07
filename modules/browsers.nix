@@ -5,6 +5,25 @@
   lib,
   ...
 }:
+let
+  # Camera capture for the ov08x40 sensor has no UVC node (/dev/video*), so
+  # WebRTC must go through PipeWire/libcamera.
+  # Chromium keeps only the LAST `--enable-features` switch (duplicates
+  # overwrite each other instead of merging — verified against Electron 45:
+  # `--enable-features=A --enable-features=B` yields exactly `B`). make-brave.nix
+  # emits its own switch and appends `commandLineArgs` after it, so this list
+  # has to repeat everything that switch carried or it would be lost:
+  #   * AcceleratedVideoDecodeLinuxGL/AcceleratedVideoEncoder — the default
+  #     `enableFeatures` (enableVideoAcceleration = libvaSupport = isLinux;
+  #     `enableFeatures` is a `let` binding, not an override argument).
+  #   * WaylandWindowDecorations — appended there under
+  #     NIXOS_OZONE_WL+WAYLAND_DISPLAY (set on both hosts). `commandLineArgs` is
+  #     shell-escaped, so it cannot be made conditional; the flag is inert off
+  #     Wayland. `--enable-wayland-ime=true` is a separate switch and survives.
+  bravePipeWire = pkgs.brave.override {
+    commandLineArgs = "--enable-features=WebRtcPipeWireCamera,AcceleratedVideoDecodeLinuxGL,AcceleratedVideoEncoder,WaylandWindowDecorations";
+  };
+in
 {
   programs.librewolf = {
     enable = true;
@@ -79,6 +98,6 @@
   # e.g. `xdg-settings set default-web-browser librewolf.desktop`.
 
   home.packages = with pkgs; [
-    brave
+    bravePipeWire
   ];
 }
