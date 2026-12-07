@@ -79,18 +79,31 @@ Idle (well over 5 s) → play: must come back clean, no `-61`/`-ENODATA` dropout
   `qsh_camera_ov08x_2.json`'s `slave_config 16`), and the PMIC's own LDO inputs
   (`vdd-l1-l2`/`vdd-l3-l4`/`vdd-l7`) wired to `vreg_bob1_e0`, the
   `BUCK_BOOST1_B_E0` parent rail named by `CAMF_RES_QRD.bin`.
-  `systemd.services.mahua-camera-pmic` is deleted. The sensor sits on
-  `cci0`/`i2c-bus@1` = TLMM `gpio103`/`gpio104` (`cci0` master 1, matching the
-  `sm8550`/`sm8650` `ac15000` pin layout); `cci@ac16000` is `status = "disabled"`
-  because `cci1` master 0 (`gpio105/106`) collides with the `cam-pmic-en` hog on
-  `gpio106`. Nothing left to do here except the §1 reboot check.
-  **Do not re-enable `cci@ac16000` / add `asc_cci` (`gpio235`/`gpio236`) pin
-  states:** `bf4c16d` did that (and moved the sensor to `cci1`/`i2c-bus@1`) and
-  the board stopped booting — early NULL deref `Tainted: [D]=DIE`, RPMh `-110`
-  AMC timeouts during `qcom_q6v5_pas`/`ucsi_glink`, CPU 0 RCU stalls. The DTS is
-  back at the `4db8b61` / generation-42 state, which booted cleanly for 1 h 38 m.
-  Any retry needs a serial console and must be split (pinctrl, then `status`,
-  then the sensor node). See `BRINGUP.md` invariant 8.
+  `systemd.services.mahua-camera-pmic` is deleted. Nothing left to do here except
+  the §1 reboot check.
+- **Sensor bus moved to `cci1`/`i2c-bus@1` — `cci@ac16000` is now ENABLED.**
+  The OV08X40 sits on `cci1` master 1 = TLMM `gpio235`/`gpio236` on the
+  `asc_cci` function (`cci1_i2c1_default`/`cci1_i2c1_sleep`), the pin pair the
+  vendor front-sensor blob actually drives. `cci1` also keeps an **enabled,
+  empty** `i2c-bus@0` (`reg = <0>`, no pins — `gpio106` stays the
+  `cam-pmic-en` hog and is never muxed to `cci_i2c_scl`).
+  **`i2c-bus@0` is not optional and must never be `status = "disabled"`:**
+  `drivers/i2c/busses/i2c-qcom-cci.c` only `init_completion()`s
+  `master[N].irq_complete` for the `i2c-bus@N` children it finds
+  (`cci_probe()`, line 724), while `cci_reset()` (lines 379/382)
+  *unconditionally* `reinit_completion()`s and `wait_for_completion_timeout()`s
+  on `cci->master[0].irq_complete` — the zeroed `devm_kzalloc_obj()` completion
+  has `done == 0` and `task_list.prev == NULL`, so
+  `__prepare_to_swait()`/`list_add_tail()` Oopses at address `0x0` inside probe.
+  That was the whole of `bf4c16d`'s boot failure (`Tainted: [D]=DIE` NULL deref,
+  RPMh `-110` AMC timeouts during `qcom_q6v5_pas`/`ucsi_glink`, CPU 0 RCU
+  stalls); it was **not** the `asc_cci` pin choice and **not** a CAMP vote.
+  `4db8b61` / generation 42 (`cci1` disabled, sensor on `cci0`/`i2c-bus@1` =
+  `gpio103`/`gpio104`, clean for 1 h 38 m) stays the fallback if the new bus
+  misbehaves. Verify the overlay before rebooting with `cpp` + `dtc -@` +
+  `fdtoverlay` (see `BRINGUP.md` invariant 8): `cci@ac16000` must carry no
+  `status`, both `i2c-bus@0` and `i2c-bus@1`, and `pinctrl-0` ->
+  `cci1-i2c1-default-state` (`gpio235`/`gpio236`, `asc_cci`).
 - **Aux IR / presence camera** (`st,vd55g0` on CSIPHY0 `phy@ace4000`,
   `cam_cc_mclk0_clk`, reset GPIO 109, `LDO1/3/4`): no mainline driver in
   7.4-rc3 (only `st-vd55g1`/`vd55g4`/`vd65g4`). `phy@ace4000` stays

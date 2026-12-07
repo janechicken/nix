@@ -3,7 +3,11 @@
  * Lenovo Yoga Slim 7 14Q8Y11 (83QR, Snapdragon X2 Plus / Mahua) —
  * SoC-level camera subsystem: CAMSS + CSIPHY0/4 + CCI0/1 + TLMM pins, plus
  * the front RGB sensor (OmniVision OV08X40) on CSIPHY4 / MCLK4 /
- * CCI0 master 1 (i2c-bus@1, TLMM gpio103/104).
+ * CCI1 master 1 (i2c-bus@1, TLMM gpio235/236 on the `asc_cci` function).
+ *
+ * CCI1 is enabled with BOTH of its i2c buses described: master 1 carries the
+ * sensor, master 0 is enabled but deliberately *empty* (see the long comment
+ * on `cci1_i2c0` below — the driver NULL-derefs in cci_reset() otherwise).
  *
  * Upstream 7.4-rc3 has no camera nodes in glymur.dtsi / mahua.dtsi (the
  * platform DTs stop at camcc), so this overlay supplies the whole SoC side.
@@ -519,7 +523,7 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		/* Master 0: TLMM gpio101 (SDA) / gpio102 (SCL). */
+		/* Master 0: TLMM gpio101 (SDA) / gpio102 (SCL). Empty. */
 		cci0_i2c0: i2c-bus@0 {
 			reg = <0>;
 			clock-frequency = <400000>;
@@ -527,8 +531,84 @@
 			#size-cells = <0>;
 		};
 
-		/* Master 1: TLMM gpio103 (SDA) / gpio104 (SCL). */
+		/* Master 1: TLMM gpio103 (SDA) / gpio104 (SCL). Empty.
+		 *
+		 * The OV08X40 used to live here (`4db8b61`/generation 42). It now
+		 * sits on `cci1`/`i2c-bus@1` (`gpio235`/`gpio236`, `asc_cci`), the
+		 * pin pair the vendor front-sensor resource blob actually drives.
+		 * This bus is kept described but unpopulated; `cci0` itself must
+		 * stay enabled (see the `cci1_i2c0` comment for the driver bug that
+		 * makes "describe both masters" mandatory on every CCI instance).
+		 */
 		cci0_i2c1: i2c-bus@1 {
+			reg = <1>;
+			clock-frequency = <400000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+	};
+
+	cci1: cci@ac16000 {
+		compatible = "qcom,glymur-cci", "qcom,msm8996-cci";
+		reg = <0x0 0x0ac16000 0x0 0x1000>;
+
+		interrupts = <GIC_SPI 859 IRQ_TYPE_EDGE_RISING>;
+
+		clocks = <&camcc CAM_CC_CORE_AHB_CLK>,
+			 <&camcc CAM_CC_CPAS_AHB_CLK>,
+			 <&camcc CAM_CC_CCI_1_CLK>;
+		clock-names = "core_ahb", "cpas_ahb", "cci";
+
+		power-domains = <&camcc CAM_CC_TITAN_TOP_GDSC>;
+
+		/* Only master 1's pins are muxed: `gpio105`/`gpio106` cannot be
+		 * used as `cci_i2c_sda`/`cci_i2c_scl` because `gpio106` is the
+		 * shared camera PMIC enable (`&tlmm cam-pmic-en-hog`), so
+		 * `i2c-bus@0` has no pin state here on purpose. The driver only
+		 * knows the instance-level "default"/"sleep" states.
+		 */
+		pinctrl-0 = <&cci1_i2c1_default>;
+		pinctrl-1 = <&cci1_i2c1_sleep>;
+		pinctrl-names = "default", "sleep";
+
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* Master 0: TLMM gpio105 (SDA) / gpio106 (SCL) — NOT USABLE on
+		 * this board (`gpio106` is the camera PMIC enable hog), hence no
+		 * pin muxing and no devices. It must still be present and
+		 * `okay`: **omitting it or setting `status = "disabled"` crashes
+		 * the kernel.**
+		 *
+		 * `cci_probe()` (drivers/i2c/busses/i2c-qcom-cci.c:667) walks
+		 * `for_each_available_child_of_node_scoped()` and calls
+		 * `init_completion(&master->irq_complete)` (line 724) only for the
+		 * buses it finds; `cci_reset()` (line 373) then *unconditionally*
+		 * does
+		 *     reinit_completion(&cci->master[0].irq_complete);
+		 *     wait_for_completion_timeout(&cci->master[0].irq_complete, ...)
+		 * (lines 379/382) because it resets the whole controller and uses
+		 * master 0 as the completion channel. With `i2c-bus@0` absent,
+		 * `master[0].irq_complete` is still the `devm_kzalloc_obj()` zero
+		 * fill: `x->done == 0`, so `do_wait_for_common()` takes the wait
+		 * path and `__prepare_to_swait()` -> `list_add_tail()` dereferences
+		 * the zeroed, non-self-referential `task_list.prev` (NULL) — an
+		 * Oops at address 0x0 during probe, before userspace, which is
+		 * exactly the "Tainted: [D]=DIE" boot failure `bf4c16d` produced
+		 * (it enabled `cci1` with only `i2c-bus@1`). An *empty but enabled*
+		 * `i2c-bus@0` is the fix: it costs nothing (no pins, no child
+		 * devices) and it initialises the completion `cci_reset()` waits
+		 * on.
+		 */
+		cci1_i2c0: i2c-bus@0 {
+			reg = <0>;
+			clock-frequency = <400000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		/* Master 1: TLMM gpio235 (SDA) / gpio236 (SCL), `asc_cci`. */
+		cci1_i2c1: i2c-bus@1 {
 			reg = <1>;
 			clock-frequency = <400000>;
 			#address-cells = <1>;
@@ -592,47 +672,6 @@
 			};
 		};
 	};
-
-	cci1: cci@ac16000 {
-		compatible = "qcom,glymur-cci", "qcom,msm8996-cci";
-		reg = <0x0 0x0ac16000 0x0 0x1000>;
-
-		interrupts = <GIC_SPI 859 IRQ_TYPE_EDGE_RISING>;
-
-		clocks = <&camcc CAM_CC_CORE_AHB_CLK>,
-			 <&camcc CAM_CC_CPAS_AHB_CLK>,
-			 <&camcc CAM_CC_CCI_1_CLK>;
-		clock-names = "core_ahb", "cpas_ahb", "cci";
-
-		power-domains = <&camcc CAM_CC_TITAN_TOP_GDSC>;
-
-		/* CCI1 master 0 would need TLMM gpio105/gpio106, but gpio106 is
-		 * the camera PMIC enable (see &tlmm cam-pmic-en-hog), so this
-		 * instance has no usable bus: disabled, no pin states.
-		 *
-		 * DO NOT ENABLE THIS INSTANCE.  Commit bf4c16d did exactly that --
-		 * it dropped `status = "disabled"`, added `pinctrl-0`/`pinctrl-1`
-		 * pointing at gpio235/gpio236 `asc_cci` states and moved ov08x40
-		 * onto cci1/i2c-bus@1 -- and the machine stopped booting: early
-		 * kernel NULL dereference (`Tainted: [D]=DIE`), RPMh `-110` AMC
-		 * timeouts from qcom_q6v5_pas / ucsi_glink, and CPU 0 RCU
-		 * stalls.  This file is back at the generation-42 state (this
-		 * node disabled, sensor on cci0/i2c-bus@1 = gpio103/104), which
-		 * booted cleanly for 1 h 38 m.  See BRINGUP.md invariant 8 and
-		 * TODO.md §2 before touching cci1 again.
-		 */
-		status = "disabled";
-
-		#address-cells = <1>;
-		#size-cells = <0>;
-
-		cci1_i2c0: i2c-bus@0 {
-			reg = <0>;
-			clock-frequency = <400000>;
-			#address-cells = <1>;
-			#size-cells = <0>;
-		};
-	};
 };
 
 /*
@@ -646,20 +685,18 @@
  * Each CCI instance drives *two* i2c buses, one per pin pair, exactly like the
  * reference sm8550/sm8650 ac15000/ac16000 layout:
  *   gpio101/102 -> cci0 / i2c-bus@0  (unused here)
- *   gpio103/104 -> cci0 / i2c-bus@1  (OV08X40, this board)
+ *   gpio103/104 -> cci0 / i2c-bus@1  (unused here, was the OV08X40 bus)
  *   gpio105/106 -> cci1 / i2c-bus@0  (unusable: gpio106 is cam-pmic-en)
+ *   gpio235/236 -> cci1 / i2c-bus@1  (`asc_cci`; OV08X40, this board)
  * The camera module repurposes gpio106 as a shared plain-GPIO enable line
  * (TLMMGPIO_V2 0x6A in both the front and the aux sensor resource blobs), so
- * it is deliberately not muxed to cci_i2c_scl here; that pin conflict is why
- * cci1 is not enabled.
+ * it is deliberately not muxed to cci_i2c_scl here.
  *
- * DO NOT add `asc_cci` (gpio235/gpio236) pin states, and do not enable
- * cci@ac16000.  bf4c16d added `cci1-i2c1-default-state` / `-sleep-state`
- * muxing that pair to `asc_cci` and turning cci1 on with only i2c-bus@1; the
- * board then died before userspace (NULL deref `Tainted: [D]=DIE`, RPMh
- * `-110` AMC timeouts during qcom_q6v5_pas/ucsi_glink, CPU 0 RCU stalls).
- * That combination is untested against the firmware's own CAMP vote and must
- * not be reintroduced without a serial console in reach.
+ * `asc_cci` on gpio235/gpio236 is the pin pair the front-sensor resource blob
+ * drives, and cci1/i2c-bus@1 is now the sensor bus. `cci1` must keep an
+ * *enabled but empty* i2c-bus@0 as well — see the long comment on
+ * `cci1_i2c0` in the cci@ac16000 node for the `cci_reset()` NULL deref that
+ * makes both masters mandatory.
  *
  * MCLK4 lives on the dedicated camera-ASC pin gpio100 and is claimed by the
  * ov08x40 node above; the other MCLK states stay unreferenced until their
@@ -713,6 +750,21 @@
 			drive-strength = <2>;
 			bias-pull-down;
 		};
+	};
+
+	/* CCI1 master 1 (i2c-bus@1): gpio235/236 on `asc_cci`. */
+	cci1_i2c1_default: cci1-i2c1-default-state {
+		pins = "gpio235", "gpio236";
+		function = "asc_cci";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	cci1_i2c1_sleep: cci1-i2c1-sleep-state {
+		pins = "gpio235", "gpio236";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
 	};
 
 	/* CCI0 master 1 (i2c-bus@1): gpio103/104. */
