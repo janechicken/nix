@@ -357,7 +357,7 @@
           enable = true;
         };
         mouse = true;
-        clipboard-provider = "x-clip";
+        clipboard-provider = "wayland";
         file-picker.hidden = false;
         end-of-line-diagnostics = "disable";
         # line-number = "relative";
