@@ -3,7 +3,9 @@
  * Lenovo Yoga Slim 7 14Q8Y11 (83QR, Snapdragon X2 Plus / Mahua) —
  * SoC-level camera subsystem: CAMSS + CSIPHY0/4 + CCI0/1 + TLMM pins, plus
  * the front RGB sensor (OmniVision OV08X40) on CSIPHY4 / MCLK4 /
- * CCI1 master 1 (i2c-bus@1, TLMM gpio235/236 on the `asc_cci` function).
+ * CCI1 master 1 (i2c-bus@1, TLMM gpio235/236 on the `asc_cci` function),
+ * and the e-shutter privacy switch on TLMM gpio99 (`gpio-keys`,
+ * SW_CAMERA_LENS_COVER) at the end of the file.
  *
  * CCI1 is enabled with BOTH of its i2c buses described: master 1 carries the
  * sensor, master 0 is enabled but deliberately *empty* (see the long comment
@@ -169,6 +171,7 @@
 #include <dt-bindings/clock/qcom,glymur-camcc.h>
 #include <dt-bindings/clock/qcom,glymur-gcc.h>
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/linux-event-codes.h>
 #include <dt-bindings/interconnect/qcom,glymur-rpmh.h>
 #include <dt-bindings/interconnect/qcom,icc.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
@@ -688,6 +691,12 @@
  *   gpio103/104 -> cci0 / i2c-bus@1  (unused here, was the OV08X40 bus)
  *   gpio105/106 -> cci1 / i2c-bus@0  (unusable: gpio106 is cam-pmic-en)
  *   gpio235/236 -> cci1 / i2c-bus@1  (`asc_cci`; OV08X40, this board)
+ *
+ * gpio99 is **not** a camera MCLK on this board: the 83QR e-shutter privacy
+ * slider is wired to it (active-low, pull-down, read as a plain GPIO), so it
+ * belongs to the `camera-privacy-switch` node at the end of this file and the
+ * `cam_mclk3_default` state below must stay unreferenced.
+ *
  * The camera module repurposes gpio106 as a shared plain-GPIO enable line
  * (TLMMGPIO_V2 0x6A in both the front and the aux sensor resource blobs), so
  * it is deliberately not muxed to cci_i2c_scl here.
@@ -800,6 +809,17 @@
 		};
 	};
 
+	/* E-shutter privacy slider on gpio99.  Matches the live hardware state
+	 * (`gpio99 : in high/low func0 2mA pull down`): plain GPIO, 2 mA, and a
+	 * pull-down so the slider's unasserted side reads a defined level.
+	 */
+	cam_shutter_default: cam-shutter-default-state {
+		pins = "gpio99";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
 	cam_mclk0_default: cam-mclk0-default-state {
 		pins = "gpio96";
 		function = "cam_mclk";
@@ -821,6 +841,10 @@
 		bias-disable;
 	};
 
+	/* Kept for reference only: gpio99 is the privacy slider on 83QR (see
+	 * `cam_shutter_default`), so this state must never be referenced — a
+	 * second pinctrl state on the same pin would fight the switch.
+	 */
 	cam_mclk3_default: cam-mclk3-default-state {
 		pins = "gpio99";
 		function = "cam_mclk";
@@ -914,6 +938,46 @@
 				regulator-min-microvolt = <2800000>;
 				regulator-max-microvolt = <2800000>;
 			};
+		};
+	};
+};
+
+/*
+ * E-shutter privacy slider (`SW_CAMERA_LENS_COVER`) on TLMM gpio99.
+ *
+ * `gpio-keys` reports switches as `gpiod_get_value()` — the *logical* level,
+ * so `GPIO_ACTIVE_LOW` inverts the pin — and the input device is named after
+ * the node (`input->name = pdata->name ?: pdev->name`, and no `label` on this
+ * parent node), i.e. `camera-privacy-switch`.  That name is what
+ * `systemd.services.mahua-camera-shutter` looks for in
+ * `/sys/class/input/event<N>/device/name` (it also accepts any device whose
+ * `capabilities/sw` bitmap has bit 9 set).
+ *
+ * Polarity, from `include/uapi/linux/input-event-codes.h` (whose comment on
+ * `SW_CAMERA_LENS_COVER` says "set = lens covered") and from
+ * `gpio_keys_gpio_report_event()` (which reports
+ * `gpiod_get_value_cansleep()`, i.e. the level *after* the `GPIO_ACTIVE_LOW`
+ * inversion):
+ *   pin physically LOW  -> logical 1 -> EV_SW value 1 = shutter closed
+ *   pin physically HIGH -> logical 0 -> EV_SW value 0 = shutter open
+ * i.e. `GPIO_ACTIVE_LOW` + the pull-down wire the switch so that a closed
+ * shutter *asserts* the line, and consumers (including
+ * `mahua-camera-shutter`) must read EV_SW/EVIOCGSW bit 9 **set** as closed.
+ * If the unit ever reports the opposite (`evtest`: slider closed -> value 0),
+ * flip this property to `GPIO_ACTIVE_HIGH` — nothing else needs to change.
+ */
+&{/} {
+	camera-privacy-switch {
+		compatible = "gpio-keys";
+		pinctrl-0 = <&cam_shutter_default>;
+		pinctrl-names = "default";
+
+		switch-camera-shutter {
+			label = "Camera Privacy Switch";
+			gpios = <&tlmm 99 GPIO_ACTIVE_LOW>;
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_CAMERA_LENS_COVER>;
+			debounce-interval = <20>;
 		};
 	};
 };

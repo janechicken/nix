@@ -230,6 +230,203 @@ let
     if __name__ == "__main__":
         main()
   '';
+
+  # Watch the 83QR camera privacy shutter (SW_CAMERA_LENS_COVER) and keep the
+  # OV08X40 bound only while the slider is open. Stdlib only, no external deps.
+  mahuaCameraShutter = pkgs.writeText "mahua-camera-shutter.py" ''
+    #!/usr/bin/env python3
+    """Bind/unbind the OV08X40 camera around the 83QR privacy shutter.
+
+    The Yoga Slim 7 14Q8Y11 (83QR) exposes its sliding camera shutter as a
+    gpio-keys switch (SW_CAMERA_LENS_COVER). While the shutter is closed the
+    sensor must not be probed, so the ov08x40 I2C client is unbound; opening
+    the shutter rebinds it. Every device path is discovered at run time:
+    neither the gpio-keys node name nor the I2C adapter number is stable.
+
+    Runs once at boot (applying the current slider state) and then blocks on
+    the evdev node. Stdlib only.
+    """
+
+    import errno
+    import fcntl
+    import glob
+    import os
+    import struct
+    import sys
+
+    EV_SW = 0x05
+    SW_CAMERA_LENS_COVER = 0x09
+    DRIVER = "ov08x40"
+    SWITCH_NAME = "camera-privacy-switch"
+
+    # struct input_event on 64-bit Linux: tv_sec, tv_usec, type, code, value.
+    INPUT_EVENT = struct.Struct("<qqHHi")
+
+    # _IOC(_IOC_READ, 'E', 0x1b, sizeof(unsigned long)) -> 0x8008451b on 64-bit.
+    _IOC_READ = 2
+    EVIOCGSW = (
+        (_IOC_READ << 30)
+        | (struct.calcsize("l") << 16)
+        | (ord("E") << 8)
+        | 0x1B
+    )
+
+
+    def log(message):
+        print("mahua-camera-shutter: " + message, flush=True)
+
+
+    def cap_bit(text, bit):
+        """Test a bit in a /sys .../capabilities/* hex bitmap."""
+        chunks = text.strip().split(",")
+        index = bit // 32
+        if index >= len(chunks):
+            return False
+        try:
+            value = int(chunks[index], 16)
+        except ValueError:
+            return False
+        return bool(value & (1 << (bit % 32)))
+
+
+    def find_i2c_device():
+        """Return the ov08x40 I2C client name (e.g. "14-0010"), or None."""
+        for path in sorted(glob.glob("/sys/bus/i2c/devices/*/name")):
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                    name = handle.read().strip()
+            except OSError:
+                continue
+            if name == DRIVER:
+                return os.path.basename(os.path.dirname(path))
+        # Fallback: match the DT compatible instead of the driver-chosen name.
+        for path in sorted(glob.glob("/sys/bus/i2c/devices/*/of_node/compatible")):
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as handle:
+                    compatible = handle.read()
+            except OSError:
+                continue
+            if "ovti,ov08x40" in compatible:
+                return os.path.basename(os.path.dirname(os.path.dirname(path)))
+        return None
+
+
+    def find_switch_device():
+        """Return the /dev/input/eventN node for SW_CAMERA_LENS_COVER, or None."""
+        for sysfs in sorted(glob.glob("/sys/class/input/event*/device")):
+            node = "/dev/input/" + os.path.basename(os.path.dirname(sysfs))
+            if not os.path.exists(node):
+                continue
+            try:
+                with open(os.path.join(sysfs, "name"), "r", encoding="utf-8",
+                          errors="replace") as handle:
+                    name = handle.read().strip()
+            except OSError:
+                name = ""
+            if name == SWITCH_NAME:
+                return node
+            try:
+                with open(os.path.join(sysfs, "capabilities", "sw"), "r",
+                          encoding="utf-8") as handle:
+                    caps = handle.read()
+            except OSError:
+                continue
+            if cap_bit(caps, SW_CAMERA_LENS_COVER):
+                return node
+        return None
+
+
+    def read_switches(fd):
+        buf = bytearray(struct.calcsize("l"))
+        fcntl.ioctl(fd, EVIOCGSW, buf, True)
+        return int.from_bytes(buf, sys.byteorder)
+
+
+    def is_bound(dev):
+        return os.path.exists("/sys/bus/i2c/devices/%s/driver" % dev)
+
+
+    def set_bound(dev, bound):
+        action = "bind" if bound else "unbind"
+        path = "/sys/bus/i2c/drivers/%s/%s" % (DRIVER, action)
+        if not os.path.exists(path):
+            log("no %s; cannot %s %s" % (path, action, dev))
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(dev)
+        except OSError as exc:
+            log("failed to write %s to %s: %s" % (dev, path, exc))
+            return
+        log(
+            "camera privacy shutter %s -> %s %s"
+            % ("opened" if bound else "closed", "unbound" if not bound else "bound", dev)
+        )
+
+
+    def apply_state(dev, closed):
+        if closed and is_bound(dev):
+            set_bound(dev, False)
+        elif not closed and not is_bound(dev):
+            set_bound(dev, True)
+
+
+    def main():
+        node = find_switch_device()
+        if node is None:
+            # Older DTBs have no gpio-keys switch yet: exit 0 so systemd does not
+            # restart-loop; the state is reapplied on the next boot.
+            log("no SW_CAMERA_LENS_COVER input device (%s); nothing to do" % SWITCH_NAME)
+            return 0
+
+        dev = find_i2c_device()
+        if dev is None:
+            # The switch is there, so the new DTB is in use and the sensor is
+            # only deferred (e.g. ov08x40 still waiting on qcom_pm8008). Exit 1
+            # so systemd retries via RestartSec instead of idling until reboot.
+            log("no %s I2C device under /sys/bus/i2c/devices yet; retrying" % DRIVER)
+            return 1
+
+        try:
+            fd = os.open(node, os.O_RDONLY)
+        except OSError as exc:
+            log("cannot open %s: %s" % (node, exc))
+            return 0 if exc.errno in (errno.ENODEV, errno.ENOENT) else 1
+
+        try:
+            try:
+                state = read_switches(fd)
+            except OSError as exc:
+                log("EVIOCGSW on %s failed: %s" % (node, exc))
+                return 0
+            apply_state(dev, 1 if state & (1 << SW_CAMERA_LENS_COVER) else 0)
+            log("watching %s for SW_CAMERA_LENS_COVER on %s" % (node, dev))
+
+            while True:
+                try:
+                    data = os.read(fd, INPUT_EVENT.size)
+                except OSError as exc:
+                    if exc.errno == errno.EINTR:
+                        continue
+                    if exc.errno in (errno.ENODEV, errno.ENOENT):
+                        log("%s disappeared; exiting" % node)
+                        return 0
+                    raise
+                if not data:
+                    log("%s reached EOF; exiting" % node)
+                    return 0
+                for offset in range(0, len(data) - INPUT_EVENT.size + 1,
+                                    INPUT_EVENT.size):
+                    _sec, _usec, etype, code, value = INPUT_EVENT.unpack_from(data, offset)
+                    if etype == EV_SW and code == SW_CAMERA_LENS_COVER:
+                        apply_state(dev, 1 if value else 0)
+        finally:
+            os.close(fd)
+
+
+    if __name__ == "__main__":
+        sys.exit(main())
+  '';
 in
 {
   imports = [
@@ -983,6 +1180,23 @@ in
   # (pkgs/linux-mahua/patches/0015-mfd-qcom-pm8008-support-irq-less-pm8010).
   # The sensor's own devm_regulator_bulk_get() does the sequencing, so the
   # former `mahua-camera-pmic` i2ctransfer unit is gone.
+
+  # ── Camera privacy shutter: bind/unbind ov08x40 on the slider ───────────
+  # The 83QR shutter slider is a gpio-keys switch (SW_CAMERA_LENS_COVER), so
+  # the sensor is kept unbound while it is closed and rebound when it opens.
+  # The daemon discovers the evdev node (by the gpio-keys label or by the
+  # capability bit) and the I2C client (by driver name) at run time, applies
+  # the current state immediately, then blocks on the evdev node.
+  systemd.services.mahua-camera-shutter = {
+    description = "Bind/unbind the OV08X40 camera around the 83QR privacy shutter";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "systemd-udev-settle.service" ];
+    serviceConfig = {
+      ExecStart = "${pkgs.python3}/bin/python3 ${mahuaCameraShutter}";
+      Restart = "on-failure";
+      RestartSec = 2;
+    };
+  };
 
   # ── s2idle sleep quirks: unbind before suspend, rebind after resume ─────
   # Two devices break s2idle resume on 83QR:

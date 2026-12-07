@@ -62,6 +62,30 @@ journalctl -k -b | grep -iE "swrm_wait_for_wr_fifo_avail|ASoC error \(-61\)|UNAT
 ```
 Idle (well over 5 s) → play: must come back clean, no `-61`/`-ENODATA` dropouts.
 
+### Camera privacy slider — `SW_CAMERA_LENS_COVER` on TLMM gpio99
+```bash
+# The gpio-keys input device is named after its DT node (no parent `label`):
+for d in /sys/class/input/event*/device; do
+  printf '%s: %s [sw %s]\n' "$(basename $(dirname $d))" "$(cat $d/name)" "$(cat $d/capabilities/sw 2>/dev/null)"
+done                                             # expect name 'camera-privacy-switch', sw bit 9
+evtest /dev/input/event<N>                        # slider closed -> state 1, open -> state 0
+systemctl status mahua-camera-shutter
+journalctl -b -u mahua-camera-shutter             # 'camera privacy shutter closed -> unbound <bus>-0010'
+ls -l /sys/bus/i2c/devices/*-0010/driver          # absent while the slider is on, present when off
+```
+Status: **pending `nh os switch .` + reboot.** `dt/camera-soc-overlay.dts` now
+carries `camera-privacy-switch` under `&{/}` (`gpio-keys`,
+`linux,input-type = <EV_SW>`, `linux,code = <SW_CAMERA_LENS_COVER>`,
+`gpios = <&tlmm 99 GPIO_ACTIVE_LOW>`, `debounce-interval = <20>`) with
+`pinctrl-0 = <&cam_shutter_default>` (`gpio99`, `function = "gpio"`,
+`drive-strength = <2>`, `bias-pull-down`, matching the live
+`gpio99 : in high/low func0 2mA pull down`), so the *device* side of
+`mahua-camera-shutter` exists once this DTB is live. Polarity is
+`GPIO_ACTIVE_LOW` per `include/uapi/linux/input-event-codes.h` ("set = lens
+covered"): pin LOW → bit 9 set → closed → `ov08x40` unbound. **Confirm it with
+`evtest` on the real slider**; if the unit reports the inverse, flip that one
+property to `GPIO_ACTIVE_HIGH` (do not invert `mahua-camera-shutter`).
+
 ### Push
 `git push origin main` when ready (was 1 unpushed `7b7a513`; 2 after this file).
 
@@ -108,6 +132,17 @@ Idle (well over 5 s) → play: must come back clean, no `-61`/`-ENODATA` dropout
   `cam_cc_mclk0_clk`, reset GPIO 109, `LDO1/3/4`): no mainline driver in
   7.4-rc3 (only `st-vd55g1`/`vd55g4`/`vd65g4`). `phy@ace4000` stays
   `status = "disabled"` in `dt/camera-soc-overlay.dts` until one exists.
+- **Camera activity LED — GPIO index still unknown (open).** The front
+  `ov08x40` is otherwise complete (CCI1 `i2c-bus@1`, PM8010 rails, CSIPHY4,
+  MCLK4) and the privacy slider is wired, but the LED that lights while the
+  sensor streams is not in the 8480 CAB resource blobs read so far:
+  `qccamfrontsensor_extension8480/camf_res_qrd.bin` and
+  `qccamauxsensor_extension8480/cami_res_qrd.bin` only name the shared
+  `TLMMGPIO_V2 0x6A` = 106 enable and the per-sensor resets (239 / 109). It has
+  to be dug out of the Lenovo ACPI tables (`DSDT0000.bin`: `\_SB.CAMF` /
+  `\_SB.CAM1` `_DSM` GPIO entries, or the sensor's ACPI `_DSD`). Until then the
+  LED stays uncontrolled; do not guess a pin — gpio96..100 are the camera
+  MCLKs, gpio99 is the shutter, 106/239/109 are already claimed.
 
 ---
 
