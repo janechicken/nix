@@ -31,7 +31,7 @@
     pkgs.playerctl
     pkgs.mpv-unwrapped
     pkgs.feh
-    pkgs.xclip
+    pkgs.wl-clipboard
     pkgs.copyq
     pkgs.easyeffects
     pkgs.pavucontrol
