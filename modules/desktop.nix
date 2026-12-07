@@ -41,7 +41,7 @@
   ];
 
   # Screenshots live in modules/hyprland-home.nix (grim + slurp + satty, with
-  # the satty config.toml and the Print/CTRL+Print/SHIFT+Print binds).
+  # the satty config.toml and the Print/SUPER+SHIFT+S/SHIFT+Print binds).
   home.file = {
     ".config/awesome" = {
       recursive = true;

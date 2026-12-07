@@ -26,7 +26,7 @@
 #     workspace, and every bar relabels its own block back to 1-9;
 #     `primaryMonitor` owns the cursor at startup (`cursor.default_monitor`) and
 #     is XWayland's `xrandr --primary`
-#   - grim + slurp + satty screenshots (Print = monitor, CTRL+Print = region,
+#   - grim + slurp + satty screenshots (Print = monitor, SUPER+SHIFT+S = region,
 #     SHIFT+Print = monitor straight into satty); the region mode freezes every
 #     output with wayfreeze while slurp's selection is dragged, so the frozen
 #     frame is exactly what grim captures
@@ -2321,10 +2321,10 @@ let
       end, { locked = true, description = "lid open: panel on" })
     ''}
     -- Screenshots (grim + satty): Print grabs the focused monitor instantly
-    -- (PNG + clipboard + notification), CTRL+Print selects a region and opens
+    -- (PNG + clipboard + notification), SUPER+SHIFT+S selects a region and opens
     -- it in satty, SHIFT+Print sends the monitor straight to satty.
     hl.bind("Print", hl.dsp.exec_cmd("${screenshotScript}/bin/hypr-screenshot monitor"), { description = "screenshot monitor" })
-    hl.bind("CONTROL + Print", hl.dsp.exec_cmd("${screenshotScript}/bin/hypr-screenshot region"), { description = "screenshot selection" })
+    hl.bind(mainMod .. " + SHIFT + S", hl.dsp.exec_cmd("${screenshotScript}/bin/hypr-screenshot region"), { description = "screenshot selection" })
     hl.bind("SHIFT + Print", hl.dsp.exec_cmd("${screenshotScript}/bin/hypr-screenshot monitor-edit"), { description = "screenshot monitor in satty" })
 
     -- cue overlay control (global, no mainMod): CTRL+Return asks the overlay
