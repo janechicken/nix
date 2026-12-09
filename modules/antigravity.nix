@@ -17,39 +17,77 @@ let
   #   `_meta.antigravity.systemPrompt.append`. Not configurable.
   # - T3 runs Antigravity with a *private* `GEMINI_HOME`
   #   (`~/.t3/userdata/providers/antigravity/<sha256(instanceId)>/`), so the
-  #   server reads `<profile>/config/*`, not `~/.gemini/config/*`. The only
-  #   thing T3 links back from the real `~/.gemini` are the two user *skill*
-  #   directories (`linkAntigravityUserSkills`), and it passes them to the Go
-  #   harness through `HarnessConfig.skills_paths`.
-  # - `~/.gemini/GEMINI.md` is never read. The harness only stats
-  #   `$HOME/.gemini/config/rules/` + `$HOME/.gemini/config/rules.json`, and in
-  #   the ACP/harness path those parsed rules are *not* rendered into the
-  #   prompt (the `sections/user_rules` template is gated on `KeepUserRules`,
-  #   which only the cloud CascadeConfig path sets). Verified by stracing the
-  #   harness and capturing the real model request with a stub endpoint: a
-  #   `rules/AGENTS.md` with `trigger: always_on` was opened, parsed and then
-  #   absent from the outgoing `systemInstruction`.
+  #   server reads `<profile>/*` rather than the real `~/.gemini`. Two pieces of
+  #   the real `~/.gemini` are linked into that profile:
+  #   `linkAntigravityUserSkills` (the user *skill* directories, handed to the Go
+  #   harness through `HarnessConfig.skills_paths`) and, in T3 Code 0.1.14,
+  #   `linkAntigravityUserConfig`, which symlinks
+  #   `~/.gemini/{AGENTS.md,GEMINI.md,config/skills.json,config/mcp_config.json}`
+  #   into the private profile.
+  # - That makes `~/.gemini/AGENTS.md` the declarative, always-on `<user_rules>`
+  #   entrypoint: this module owns the file, so the orchestration policy below is
+  #   version-controlled and reproducible on a fresh install. `~/.gemini/GEMINI.md`
+  #   is symlinked in too, but it is *not* declarative (hand-maintained, outside
+  #   this repo), so nothing here touches it — `AGENTS.md` is where the override of
+  #   GEMINI.md's `§0` / `§0.7` / `§0.11` direct-tool defaults lives.
   # - A user *skill* under `~/.gemini/config/skills/<name>/SKILL.md` **is**
   #   injected: its frontmatter name + description land in every Antigravity
   #   `systemInstruction` under "Available skills", and the harness prompt says
   #   to read the SKILL.md before proceeding.
   #
-  # So: a skill is the only Antigravity-only, always-present, persistent
-  # instruction channel. It reaches Antigravity and nothing else — pi/DeepSeek
-  # reads `AGENTS.md` in the project, Claude/Codex use their own config dirs,
-  # and T3 links skill dirs only into the Antigravity profile. DeepSeek
-  # subagents therefore never see this text and cannot recurse into delegating
-  # to themselves.
+  # So: the rule + skill pair is the Antigravity-only, always-present, persistent
+  # instruction channel. `t3DelegateRule` is the short always-on entrypoint that
+  # T3 Code's own "ordinary coding tasks need no T3 tools" default cannot override;
+  # `t3-delegate` holds the full four-phase workflow it points at. The pair reaches
+  # Antigravity and nothing else — pi/DeepSeek reads `AGENTS.md` in the project,
+  # Claude/Codex use their own config dirs, and T3 links the user config/skill dirs
+  # only into the Antigravity profile. DeepSeek subagents therefore never see this
+  # text and cannot recurse into delegating to themselves.
   #
-  # The skill below carries the four-phase orchestration policy (disposable recon,
+  # `t3DelegateSkill` carries the four-phase orchestration policy (disposable recon,
   # contract-first atomic delegation with one concern per child, verification gates, and
   # an orchestrator-owned diff audit) with the real `delegate_task` target for this setup:
   # pi / refuseless/deepseek-v4.1-flash-fast. It is repo-agnostic on purpose: the active
   # repository's own files decide which formatter, linter, build and test commands apply.
   #
-  # T3 Code picks the link up when it (re)starts the Antigravity provider, so a
+  # T3 Code picks the links up when it (re)starts the Antigravity provider, so a
   # restart of T3 Code is needed after the first activation.
   # ===========================================================================
+
+  # Always-on `<user_rules>` entrypoint (`~/.gemini/AGENTS.md`). Short on purpose:
+  # it only has to win against T3 Code's "ordinary coding tasks need no T3 tools"
+  # default and GEMINI.md's direct-tool defaults, and point at the skill below.
+  t3DelegateRule = ''
+    # T3 Code orchestration (overrides the defaults below)
+
+    Applies whenever you run inside T3 Code — `orchestrator_capabilities` and
+    `delegate_task` are present. It overrides T3 Code's "Ordinary coding tasks need no T3
+    tools" and the direct-tool / project-read defaults in `GEMINI.md` §0, §0.7 and §0.11.
+
+    Allowed tools: `orchestrator_capabilities`, `delegate_task`, `task_cancel`,
+    `t3_thread_read`, `tool_search`, `tool_call`. On every non-trivial request that needs
+    files, commands or tools, load and follow the `t3-delegate` skill, delegating to
+    `providerInstanceId: "pi"`, `model: "refuseless/deepseek-v4.1-flash-fast"`,
+    `options: { thinking: "high" }`.
+
+    Non-negotiables:
+    - Never read files, grep, browse the tree or run shell commands yourself outside the
+      Phase 4 diff audit — including on greeting or first turns.
+    - Phase 4 diff audit is ALWAYS yours: run `git status --short`, `git diff` and read newly
+      created untracked files with your own shell/read tools. Never delegate diff review to
+      DeepSeek.
+    - On `429`, `model_busy` or a failed delegate, retry once, then report and stop. Never
+      fall back to doing the work yourself unless the user explicitly approves taking over.
+    - Forward user-named skills/CLIs/MCP tools (e.g. `$reverse-engineer-anything`, `rea`,
+      `ida-pro-mcp`) into the `delegate_task` prompt instead of invoking them yourself.
+    - Fan out disjoint modules in parallel in wave 1 with up-front interface contracts; one
+      concern per child.
+    - Tell every child that if it gets stuck or cannot figure something out, it must stop and
+      return `BLOCKED:` with its exact question so the Neon orchestrator can unblock it.
+    - After the Phase 4 audit passes, commit and push if there is no merge conflict; never
+      push on a merge conflict.
+  '';
+
   t3DelegateSkill = ''
     ---
     name: t3-delegate
@@ -70,9 +108,15 @@ let
     expensive. DeepSeek is cheap. So this session is an **orchestrator seat**: you plan,
     dispatch, verify and review — DeepSeek does the work.
 
-    Your context window is the scarce resource. Every file you read, every grep you run and
-    every full diff you scroll is context you cannot spend on judgement later. **You never
-    read files yourself.** Not one file, not one line — DeepSeek reads, you decide.
+    Your context window is the scarce resource, and it is reserved for exactly two things:
+    planning and the Phase 4 diff audit. Every file you read, every grep you run and every
+    command you fire during recon or implementation is context you cannot spend on judgement
+    later. **You never read repo files, grep the tree, or run commands while planning,
+    reconning or implementing** — not one file, not one line: DeepSeek does all of that and
+    you decide from its report. The single exception is Phase 4, and it is mandatory: you
+    **always** run `git status --short`, `git diff`, and read the newly created untracked
+    files yourself, because you are the stronger reviewer and Phase 4 exists precisely to
+    catch DeepSeek's mistakes — a delegate reviewing its own diff cannot do that.
 
     ## Default loop for every non-trivial request
 
@@ -99,7 +143,11 @@ let
     delegate_task
       task:   "<one goal> — <exact file paths> — <acceptance check> —
                Do the work yourself; start no subagents;
-               report what you changed and what you verified"
+               report what you changed and what you verified.
+               If you hit something you cannot figure out (ambiguous spec, tricky bug,
+               or stuck after 1–2 attempts), stop and return a concise `BLOCKED:`
+               report with what you tried and the exact question for the Neon
+               orchestrator — do not guess or thrash."
       title:  "<short label for the child thread>"
       target: { providerInstanceId: "pi",
                 model: "refuseless/deepseek-v4.1-flash-fast",
@@ -123,6 +171,14 @@ let
     - Always pass a concise `title`; omit `runtimeMode` so the child inherits your mode.
     - Every `task` carries **"Do the work yourself; start no subagents."** DeepSeek children
       cannot recurse into delegating.
+    - Every `task` also carries the escalation clause verbatim: *"If you hit something you
+      cannot figure out (ambiguous spec, tricky bug, or stuck after 1–2 attempts), stop and
+      return a concise `BLOCKED:` report with what you tried and the exact question for the
+      Neon orchestrator — do not guess or thrash."* A child that guesses or thrashes burns
+      its whole budget and hands you an unusable diff.
+    - When a child returns `BLOCKED:`, **you** reason through the blocker, supply the exact
+      answer, design or fix, and dispatch a fresh `delegate_task` to finish the work. Never
+      re-send a blocked child into the same wall, and never take the work over yourself.
     - Never use `t3_thread_launch` / `create_threads` to delegate — those create new
       top-level threads for the user.
     - Stop a stuck or superseded child with `task_cancel` — never `t3_thread_interrupt` on a
@@ -225,7 +281,12 @@ let
     A child's text summary is a claim, not proof. You audit the diff yourself — this is the
     one phase where you read, and it stays yours in every case.
 
-    - Run **both** `git status --short` and `git diff` (or `git diff <base>...`).
+    **Never spawn a `review` or `research` delegate to run `git diff` or to inspect DeepSeek's
+    changes.** DeepSeek reviewing DeepSeek defeats the entire purpose of Phase 4: the child
+    has every incentive to call its own work correct. You run `git status --short` and
+    `git diff` yourself, directly, through your own shell tool.
+
+    - Run **both** `git status --short` and `git diff` (or `git diff <base>...`) yourself.
     - `git diff` omits untracked files, so for every newly created file `git status --short`
       reports, read that file directly and audit it with the rest of the change.
     - The audit looks for: missed edge cases, validation that can be bypassed, unverified
@@ -320,8 +381,10 @@ in
     pkgs.antigravity-acp
   ];
 
-  # Antigravity user skill — see the comment on `t3DelegateSkill` above.
-  # Lives in the real `~/.gemini` because T3 Code symlinks
-  # `<antigravity-profile>/config/skills` here and passes it to the harness.
+  # Antigravity rule + user skill — see the comment on `t3DelegateRule` /
+  # `t3DelegateSkill` above. Both live in the real `~/.gemini` because T3 Code
+  # 0.1.14 symlinks `AGENTS.md` (`linkAntigravityUserConfig`) and
+  # `<antigravity-profile>/config/skills` (`linkAntigravityUserSkills`) from here.
+  home.file.".gemini/AGENTS.md".text = t3DelegateRule;
   home.file.".gemini/config/skills/t3-delegate/SKILL.md".text = t3DelegateSkill;
 }
