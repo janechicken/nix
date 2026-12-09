@@ -177,7 +177,16 @@ property to `GPIO_ACTIVE_HIGH` (do not invert `mahua-camera-shutter`).
 - **`s2idle` soak / faults:** investigate overnight `s2idle` stability
   (Dec 2 08:54 hard freeze 4 min after an 18 h `s2idle` resume & 35 s after
   launching `cue`) and the recurring `arm-smmu 15000000.iommu`
-  `SID=0x420/0x1420/0x1460` xHCI context faults.
+  `SID=0x420/0x1420/0x1460` xHCI context faults. SIDs are now **attributed**
+  from the `iommus` phandles in `glymur.dtsi` plus the `pmic-glink`
+  `connector@N` order in patch `0008`: `0x420` = `a000000.usb` (`usb_2`, right
+  Type-C), `0x1420` = `a600000.usb` (`usb_0`, left Type-C), `0x1460` =
+  `a800000.usb` (`usb_1`, right Type-C). **Mitigation (needs post-switch
+  soak):** `a000000.usb` and `a800000.usb` were removed from the
+  `power/control="auto"` udev whitelist in `hosts/yogabook/configuration.nix`
+  (only `a200000.usb`/`a400000.usb` remain) — the `SID=0x420` fault plus the
+  xHCI `Host System Error` behind it cascaded into the Dec 8 RPMH/GPU hangcheck
+  and the Hyprland `glGetGraphicsResetStatus()` abort.
 
 ---
 

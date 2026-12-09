@@ -493,25 +493,43 @@ in
     # devices never autosuspend by default. Writing power/control="auto" drops
     # that reference (drivers/base/power/runtime.c: pm_runtime_allow()); the
     # glue then idles after its 5 s autosuspend delay and dwc3_qcom_suspend()
-    # gates the controller clocks + interconnect paths. Only the four
-    # controllers with nothing attached are matched:
-    #   a000000.usb  usb4 + usb5                (eUSB2 phy 88e0000, QMP 88e1000)
-    #   a200000.usb  usb1                       (eUSB2 phy fa0000)
-    #   a400000.usb  usb2 + usb3                (eUSB2 fa1000/fa2000, QMP fa3000/fa5000)
-    #   a800000.usb  usb8 + usb9                (eUSB2 fdd000, QMP fde000)
-    # a600000.usb is deliberately NOT matched: it hosts the YubiKey (6-1) and
-    # is the verified zero-fault s2idle path (`SID=0x1420`).
-    ACTION=="add|bind", SUBSYSTEM=="platform", DRIVER=="dwc3-qcom", KERNEL=="a000000.usb|a200000.usb|a400000.usb|a800000.usb", ATTR{power/control}="auto"
+    # gates the controller clocks + interconnect paths. Only the two
+    # controllers that carry NO pmic-glink Type-C connector are matched:
+    #   a200000.usb  usb_hs  usb1         (eUSB2 phy fa0000)
+    #   a400000.usb  usb_mp  usb2 + usb3  (eUSB2 fa1000/fa2000, QMP fa3000/fa5000)
+    # The three Type-C controllers are deliberately NOT matched and stay at
+    # pm_runtime_forbid()'s default power/control="on":
+    #   a600000.usb  usb_0  usb6 + usb7  SID=0x1420  (eUSB2 fd3000, QMP fd5000; YubiKey at 6-1)
+    #   a800000.usb  usb_1  usb8 + usb9  SID=0x1460  (eUSB2 fdd000, QMP fde000)
+    #   a000000.usb  usb_2  usb4 + usb5  SID=0x420   (eUSB2 88e0000, QMP 88e1000)
+    #
+    # Why the Type-C controllers cannot autosuspend either -- this supersedes
+    # the earlier "only a600000.usb is excluded" rule: keeping just the QMP
+    # combo PHYs at power/control="on" (commit 54eb436) was NOT sufficient,
+    # because pmic_glink_altmode_worker re-configures those PHYs while the
+    # dwc3-qcom controller underneath is runtime-suspended, and the two states
+    # fight:
+    #   pmic_glink_altmode_worker -> qmp_combo_reconfigure_phy
+    #   gcc_usb3_*_phy_com_aux_clk status stuck at 'off'   (-EBUSY -> -16)
+    #   usb-*-port1: HS-PHY not in L2
+    #   arm-smmu: Unhandled context fault: Format=2 TF, SID=0x420
+    #   xhci-hcd.N.auto: Host System Error (USBSTS 0x101d)
+    # and that xHCI/SMMU fault storm ends in an RPMH (rsc) transaction timeout
+    # plus a GPU hangcheck reset, which surfaces in userspace as Hyprland
+    # aborting on `glGetGraphicsResetStatus() != GL_NO_ERROR`.
+    # Only usb_hs (a200000) and usb_mp (a400000) have no pmic-glink connector,
+    # so no altmode worker ever touches them and they suspend cleanly.
+    ACTION=="add|bind", SUBSYSTEM=="platform", DRIVER=="dwc3-qcom", KERNEL=="a200000.usb|a400000.usb", ATTR{power/control}="auto"
 
-    # Their xHCI children (xhci-hcd.{1,2,3,5}.auto). xhci_plat_probe() also
+    # Their xHCI children (xhci-hcd.{1,2}.auto). xhci_plat_probe() also
     # calls pm_runtime_forbid() -- "users should enable runtime pm using
-    # power/control in sysfs" -- and the root hubs (usb1/2/3/4/5/8/9) are
+    # power/control in sysfs" -- and the root hubs (usb1/2/3) are
     # already autosuspended, so dropping the forbid reference lets the
     # controller idle. `bind` matters because mahua-sleep-quirks rebinds these
     # devices on every resume, which re-runs xhci_plat_probe() and restores
     # power/control="on".
     #
-    # The four parents are whitelisted by name on purpose: a negated KERNELS
+    # The two parents are whitelisted by name on purpose: a negated KERNELS
     # match CANNOT exclude a parent. KERNELS/ATTRS walk the device and every
     # ancestor, and `!=` is true as soon as *any* of them fails to match -- so
     # `KERNELS!="a600000.usb"` was true for xhci-hcd.4.auto itself (its own
@@ -519,14 +537,16 @@ in
     #   udevadm test --action=add .../a600000.usb/xhci-hcd.4.auto
     #     -> 99-local.rules: ATTR{power/control}="auto"   (wrong, control=suspended)
     # A positive KERNELS match is only true when the device or one of its
-    # parents really carries that name, i.e. exactly the four unused
-    # controllers, and never a600000.usb.
-    ACTION=="add|bind", SUBSYSTEM=="platform", DRIVER=="xhci-hcd", KERNEL=="xhci-hcd.*.auto", KERNELS=="a000000.usb|a200000.usb|a400000.usb|a800000.usb", ATTR{power/control}="auto"
+    # parents really carries that name, i.e. exactly the two non-Type-C
+    # controllers (usb_hs, usb_mp), and never a600000/a800000/a000000.usb.
+    ACTION=="add|bind", SUBSYSTEM=="platform", DRIVER=="xhci-hcd", KERNEL=="xhci-hcd.*.auto", KERNELS=="a200000.usb|a400000.usb", ATTR{power/control}="auto"
 
     # NOT covered on purpose: the QMP combo PHYs (88e1000 on a000000,
     # fa3000 + fa5000 on a400000, fde000 on a800000, fd5000 on a600000) must
-    # stay at pm_runtime_forbid()'s default power/control="on" even though
-    # their controllers autosuspend. qmp_combo_runtime_suspend() disables the
+    # stay at pm_runtime_forbid()'s default power/control="on" too -- pinning
+    # the controllers does not make them safe to autosuspend, because the
+    # altmode worker drives them independently of the controller's RPM state.
+    # qmp_combo_runtime_suspend() disables the
     # PHY clocks without checking qmp->init_count, so a PHY that runtime-
     # suspends underneath an initialised instance comes back half-off:
     # pmic_glink_altmode_worker -> qmp_combo_typec_{switch,mux}_set() re-inits
@@ -542,10 +562,10 @@ in
     #   Unable to handle kernel NULL pointer dereference at virtual address ...0058
     # from pm_runtime_work, wedging the glue device in RPM_SUSPENDING forever
     # (power/runtime_status reads "suspending") and taking the port with it.
-    # The pin costs no power: the controllers still runtime-suspend
-    # (dwc3_qcom_suspend() gates their clocks + interconnect paths) and
-    # dwc3_suspend_common() calls phy_exit() on the idle PHY, so the PHY is
-    # powered down whenever the controller is.
+    # The pin costs no power on the one allowlisted controller that still
+    # autosuspends (usb_mp/a400000): dwc3_qcom_suspend() gates its clocks +
+    # interconnect paths and dwc3_suspend_common() calls phy_exit() on the
+    # idle PHY, so the PHY is powered down whenever the controller is.
     # The M31 eUSB2 PHYs (88e0000/fa0000/fa1000/fa2000/fdd000) are absent for a
     # different reason: qcom-m31eusb2-phy implements no runtime PM at all
     # (power/runtime_enabled reads "disabled", runtime_status "unsupported"),
