@@ -244,20 +244,26 @@ let
     neither the gpio-keys node name nor the I2C adapter number is stable.
 
     Runs once at boot (applying the current slider state) and then blocks on
-    the evdev node. Stdlib only.
+    the evdev node. Every bind/unbind is followed by a WirePlumber restart,
+    because libcamera's "simple" pipeline does not hotplug /dev/media0 subdev
+    bind/unbind events. Stdlib only.
     """
 
     import errno
     import fcntl
     import glob
     import os
+    import pwd
     import struct
+    import subprocess
     import sys
+    import time
 
     EV_SW = 0x05
     SW_CAMERA_LENS_COVER = 0x09
     DRIVER = "ov08x40"
     SWITCH_NAME = "camera-privacy-switch"
+    SYSTEMCTL = "${pkgs.systemd}/bin/systemctl"
 
     # struct input_event on 64-bit Linux: tv_sec, tv_usec, type, code, value.
     INPUT_EVENT = struct.Struct("<qqHHi")
@@ -347,28 +353,85 @@ let
 
 
     def set_bound(dev, bound):
+        """Bind or unbind dev; return the action performed, or None on failure."""
         action = "bind" if bound else "unbind"
         path = "/sys/bus/i2c/drivers/%s/%s" % (DRIVER, action)
         if not os.path.exists(path):
             log("no %s; cannot %s %s" % (path, action, dev))
-            return
+            return None
         try:
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(dev)
         except OSError as exc:
             log("failed to write %s to %s: %s" % (dev, path, exc))
-            return
+            return None
         log(
             "camera privacy shutter %s -> %s %s"
             % ("opened" if bound else "closed", "unbound" if not bound else "bound", dev)
         )
+        return action
+
+
+    def refresh_wireplumber():
+        """Restart WirePlumber in every active user session.
+
+        libcamera's "simple" pipeline only enumerates /dev/media0 subdevs when
+        WirePlumber starts, so an ov08x40 bind/unbind is invisible to it.
+        try-restart leaves sessions without WirePlumber untouched.
+        """
+        for bus in sorted(glob.glob("/run/user/*/bus")):
+            uid = os.path.basename(os.path.dirname(bus))
+            if not uid.isdigit():
+                continue
+            try:
+                user = pwd.getpwuid(int(uid)).pw_name
+            except KeyError:
+                log("no passwd entry for uid %s; not restarting wireplumber" % uid)
+                continue
+            try:
+                result = subprocess.run(
+                    [
+                        SYSTEMCTL,
+                        "--machine=%s@.host" % user,
+                        "--user",
+                        "try-restart",
+                        "wireplumber.service",
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    timeout=5,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                log("wireplumber restart for %s failed: %s" % (user, exc))
+                continue
+            if result.returncode != 0:
+                log(
+                    "wireplumber restart for %s exited %d: %s"
+                    % (
+                        user,
+                        result.returncode,
+                        result.stdout.decode("utf-8", "replace").strip(),
+                    )
+                )
 
 
     def apply_state(dev, closed):
+        """Apply the shutter state; return the bind/unbind action, or None."""
         if closed and is_bound(dev):
-            set_bound(dev, False)
-        elif not closed and not is_bound(dev):
-            set_bound(dev, True)
+            return set_bound(dev, False)
+        if not closed and not is_bound(dev):
+            return set_bound(dev, True)
+        return None
+
+
+    def apply_and_refresh(dev, closed):
+        """Apply the state and, only if it changed, rescan WirePlumber."""
+        action = apply_state(dev, closed)
+        if action == "bind":
+            # Let udev finish creating /dev/v4l-subdev* before the rescan.
+            time.sleep(0.3)
+        if action is not None:
+            refresh_wireplumber()
 
 
     def main():
@@ -399,7 +462,7 @@ let
             except OSError as exc:
                 log("EVIOCGSW on %s failed: %s" % (node, exc))
                 return 0
-            apply_state(dev, 1 if state & (1 << SW_CAMERA_LENS_COVER) else 0)
+            apply_and_refresh(dev, 1 if state & (1 << SW_CAMERA_LENS_COVER) else 0)
             log("watching %s for SW_CAMERA_LENS_COVER on %s" % (node, dev))
 
             while True:
@@ -419,7 +482,7 @@ let
                                     INPUT_EVENT.size):
                     _sec, _usec, etype, code, value = INPUT_EVENT.unpack_from(data, offset)
                     if etype == EV_SW and code == SW_CAMERA_LENS_COVER:
-                        apply_state(dev, 1 if value else 0)
+                        apply_and_refresh(dev, 1 if value else 0)
         finally:
             os.close(fd)
 
@@ -1216,6 +1279,7 @@ in
       Restart = "on-failure";
       RestartSec = 2;
     };
+    path = [ pkgs.systemd ];
   };
 
   # ── s2idle sleep quirks: unbind before suspend, rebind after resume ─────
