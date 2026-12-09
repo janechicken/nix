@@ -170,7 +170,12 @@ property to `GPIO_ACTIVE_HIGH` (do not invert `mahua-camera-shutter`).
 - **Hardware watchdog:** add `systemd.settings.Manager.RuntimeWatchdogUSec =
   "30s"` (`qcom_wdt`) + `panic=10` in `hosts/yogabook/configuration.nix` so silent
   hard hangs auto-reboot instead of sitting dead.
-- **`ramoops`:** **wired, pending `nh os switch .` + reboot.**
+- **`ramoops`:** **switched, pending reboot.**
+  Activated 2026-12-09 as `system-49`
+  (`2mp4yj3hhpc5r8vj41xx75pxd97b1byz`; GRUB staged
+  `9lqjmj3m61cjy9n0cj7y39l2z9wycykj-mahua-lenovo-yoga-slim7-14q8y11.dtb` with
+  the `ramoops@94000000` node). The running kernel is still the old one, so the
+  reservation and `panic_on_oops` only take effect after a reboot.
   `hosts/yogabook/dt/ramoops-overlay.dts` reserves 2 MiB `no-map` at
   `0x94000000` (inside the verified free `93f00000-a8efffff : System RAM`
   window, clear of every base-DTB reserved-memory cell) with
