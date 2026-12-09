@@ -170,10 +170,18 @@ property to `GPIO_ACTIVE_HIGH` (do not invert `mahua-camera-shutter`).
 - **Hardware watchdog:** add `systemd.settings.Manager.RuntimeWatchdogUSec =
   "30s"` (`qcom_wdt`) + `panic=10` in `hosts/yogabook/configuration.nix` so silent
   hard hangs auto-reboot instead of sitting dead.
-- **`ramoops`:** add a reserved-memory node in the DT overlay
-  (`hosts/yogabook/dt/camera-soc-overlay.dts`) after verifying a free address in
-  `/proc/iomem`, so pre-reset `dmesg` survives warm resets into
-  `/sys/fs/pstore/`.
+- **`ramoops`:** **wired, pending `nh os switch .` + reboot.**
+  `hosts/yogabook/dt/ramoops-overlay.dts` reserves 2 MiB `no-map` at
+  `0x94000000` (inside the verified free `93f00000-a8efffff : System RAM`
+  window, clear of every base-DTB reserved-memory cell) with
+  `record`/`console`/`pmsg` zones of 256 KiB each, applied by a
+  `mahua-ramoops` entry in `hardware.deviceTree.overlays`;
+  `pkgs/linux-mahua` builds `PSTORE_RAM` + `PSTORE_CONSOLE` + `PSTORE_PMSG`, and
+  `boot.kernelParams` carries `panic_on_oops=1 panic=10` so an oops dumps and
+  reboots instead of hanging. Pre-reset `dmesg` / `pm_debug_messages` then
+  survive into `/sys/fs/pstore/`. Verify after the switch + reboot with
+  `ls -l /sys/fs/pstore/` (expect `dmesg-ramoops-0` / `console-ramoops-0` after
+  the *next* reset) and `dmesg | grep -i ramoops`.
 - **`s2idle` soak / faults:** investigate overnight `s2idle` stability
   (Dec 2 08:54 hard freeze 4 min after an 18 h `s2idle` resume & 35 s after
   launching `cue`) and the recurring `arm-smmu 15000000.iommu`

@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Lenovo Yoga Slim 7 14Q8Y11 (83QR, Snapdragon X2 Plus / Mahua) —
+ * persistent ramoops backend so the kernel log survives a warm reset.
+ *
+ * Address chosen from the booted platform's `/proc/iomem`:
+ *
+ *   93f00000-a8efffff : System RAM
+ *
+ * The 2 MiB window at 0x94000000 lies inside that range and clear of every
+ * region the base DTB reserves (the highest reserved-memory cell below
+ * `smem@ffe00000` ends at 0x92900000 + 0xc00000 = 0x93500000), so it is
+ * neither fenced off by firmware nor handed to a remote processor. Keep
+ * `no-map` + a fixed `reg`: ramoops must find the same physical bytes after
+ * the reboot, and the reserved-memory child is not part of the linear map.
+ *
+ * Layout in the 2 MiB region (each area is a separate zone in
+ * /sys/fs/pstore/, so a 256 KiB oops dump does not evict the console log):
+ *   record-size  = 0x40000 (256 KiB) — oops/panic backtrace dumps
+ *   console-size = 0x40000 (256 KiB) — rolling kernel console
+ *   pmsg-size    = 0x40000 (256 KiB) — /dev/pmsg0 userspace channel
+ *   total        = 0xc0000, i.e. 768 KiB of the 2 MiB reservation.
+ *
+ * PSTORE_RAM + PSTORE_CONSOLE + PSTORE_PMSG are built in by
+ * pkgs/linux-mahua/default.nix; `panic_on_oops=1 panic=10` in
+ * hosts/yogabook/configuration.nix turns an oops into a dump + reboot
+ * instead of a hung console.
+ */
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	/* NixOS applies overlays through libfdt and skips any overlay whose
+	 * compatible does not intersect the base DTB's: keep this in sync with
+	 * mahua-lenovo-yoga-slim7-14q8y11.dts. Root properties of an overlay
+	 * are not merged into the base tree, so this only gates application.
+	 */
+	compatible = "lenovo,yoga-slim7-14q8y11", "qcom,mahua";
+
+	fragment@0 {
+		target-path = "/reserved-memory";
+
+		__overlay__ {
+			/* Repeated from the base node so dtc validates `reg`
+			 * against 2/2 address cells instead of the overlay
+			 * defaults (which would truncate it to 32-bit).
+			 */
+			#address-cells = <2>;
+			#size-cells = <2>;
+
+			ramoops@94000000 {
+				compatible = "ramoops";
+				reg = <0x0 0x94000000 0x0 0x200000>;
+				record-size = <0x40000>;
+				console-size = <0x40000>;
+				pmsg-size = <0x40000>;
+				no-map;
+			};
+		};
+	};
+};

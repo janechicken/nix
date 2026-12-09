@@ -158,7 +158,14 @@ buildLinux (
       FONT_8x16 = yes;
       FONT_TER16x32 = yes;
       EXFAT_FS = yes;
+      # ramoops backend for the 0x94000000 reservation in
+      # hosts/yogabook/dt/ramoops-overlay.dts: PSTORE_CONSOLE keeps the rolling
+      # kernel console (`pm_debug_messages`) and PSTORE_PMSG exposes
+      # `/dev/pmsg0`; both are persistent across warm resets via
+      # /sys/fs/pstore/.
       PSTORE_RAM = yes;
+      PSTORE_CONSOLE = yes;
+      PSTORE_PMSG = yes;
 
       # I2C HID keyboard/touchpad/touchscreen
       I2C_QCOM_GENI = yes;

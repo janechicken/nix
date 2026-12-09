@@ -709,6 +709,17 @@ in
         filter = "mahua-lenovo-yoga-slim7-14q8y11.dtb";
         dtsFile = ./dt/camera-soc-overlay.dts;
       }
+      {
+        # Persistent ramoops backend (`dt/ramoops-overlay.dts`): a 2 MiB
+        # no-map reservation at 0x94000000 inside the verified free
+        # `93f00000-a8efffff : System RAM` window, so oops dumps, the rolling
+        # kernel console and `/dev/pmsg0` survive a warm reset into
+        # `/sys/fs/pstore/`. Backed by PSTORE_RAM/PSTORE_CONSOLE/PSTORE_PMSG
+        # in pkgs/linux-mahua/default.nix.
+        name = "mahua-ramoops";
+        filter = "mahua-lenovo-yoga-slim7-14q8y11.dtb";
+        dtsFile = ./dt/ramoops-overlay.dts;
+      }
     ];
   };
 
@@ -905,6 +916,11 @@ in
       "firmware_class.path=/var/lib/mahua-firmware"
       "fw_devlink.sync_state=timeout"
       "pcie_aspm.policy=powersupersave"
+      # A kernel oops must reach the ramoops console/record zones instead of
+      # leaving a wedged console: panic_on_oops dumps and stops the machine,
+      # panic=10 reboots 10 s later so the next boot can read /sys/fs/pstore/.
+      "panic_on_oops=1"
+      "panic=10"
     ];
 
     # NixOS emits `loglevel=$consoleLogLevel` in kernelParams (and
