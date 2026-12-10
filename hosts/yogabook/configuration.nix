@@ -244,11 +244,15 @@ let
     neither the gpio-keys node name nor the I2C adapter number is stable.
 
     Runs once at boot (applying the current slider state) and then blocks on
-    the evdev node. Every bind/unbind is followed by a WirePlumber restart,
-    because libcamera's "simple" pipeline does not hotplug /dev/media0 subdev
-    bind/unbind events. Shutter edges are coalesced: a burst of chatter is
-    collapsed into one restart after the switch settles, and restarts are
-    spaced out so systemd's default start limit is never tripped. Stdlib only.
+    the evdev node. Every bind/unbind is followed by a restart of
+    `wireplumber-camera.service` (`wireplumber -p video-capture`), because
+    libcamera's "simple" pipeline does not hotplug /dev/media0 subdev
+    bind/unbind events. Only that split camera instance is restarted: the main
+    `wireplumber.service` keeps Bluetooth, ALSA and policy running, so a
+    shutter flip never drops audio or re-probes the ADSP. Shutter edges are
+    coalesced: a burst of chatter is collapsed into one restart after the
+    switch settles, and restarts are spaced out so systemd's default start
+    limit is never tripped. Stdlib only.
     """
 
     import errno
@@ -268,14 +272,19 @@ let
     SWITCH_NAME = "camera-privacy-switch"
     SYSTEMCTL = "${pkgs.systemd}/bin/systemctl"
 
+    # The split camera-only WirePlumber instance (`wireplumber -p
+    # video-capture`), never the main `wireplumber.service`.
+    CAMERA_SESSION_UNIT = "wireplumber-camera.service"
+
     # struct input_event on 64-bit Linux: tv_sec, tv_usec, type, code, value.
     INPUT_EVENT = struct.Struct("<qqHHi")
 
     # A shutter burst (e.g. ~1 s open/close chatter) must stay quiet for
-    # SETTLE_SECONDS before a WirePlumber restart, and restarts are never
-    # closer than MIN_REFRESH_SECONDS apart. Both exist to stay well under
-    # systemd's default StartLimitBurst=5 / StartLimitIntervalSec=10s, which
-    # otherwise trips and leaves wireplumber failed until someone resets it.
+    # SETTLE_SECONDS before a `wireplumber-camera` restart, and restarts are
+    # never closer than MIN_REFRESH_SECONDS apart. Both exist to stay well
+    # under systemd's default StartLimitBurst=5 / StartLimitIntervalSec=10s,
+    # which otherwise trips and leaves `wireplumber-camera` failed until
+    # someone resets it.
     SETTLE_SECONDS = 2.0
     MIN_REFRESH_SECONDS = 4.0
 
@@ -403,18 +412,23 @@ let
         return result.stdout.decode("utf-8", "replace").strip()
 
 
-    def refresh_wireplumber():
-        """Restart WirePlumber in every user session that runs it.
+    def refresh_camera_monitor():
+        """Restart the split camera WirePlumber in every user session.
 
         libcamera's "simple" pipeline only enumerates /dev/media0 subdevs when
         WirePlumber starts, so an ov08x40 bind/unbind is invisible to it.
 
+        Only `wireplumber-camera.service` (`wireplumber -p video-capture`) is
+        restarted. The main `wireplumber.service` (Bluetooth, ALSA, policy,
+        metadata) is never touched, so flipping the shutter cannot drop
+        Bluetooth audio or re-probe ALSA/ADSP.
+
         `reset-failed` followed by `try-restart` is a trap: reset-failed moves
         a failed unit to inactive (dead), where try-restart is a no-op, so a
         start-limit failure would never recover. Failed units are therefore
-        reset and then restarted explicitly. Sessions with neither
-        WirePlumber (active or failed) nor PipeWire active are skipped so no
-        WirePlumber is spawned in headless/non-audio sessions.
+        reset and then restarted explicitly. Sessions with neither the camera
+        instance (active or failed) nor PipeWire active are skipped so no
+        camera WirePlumber is spawned where nothing consumes it.
         """
         for bus in sorted(glob.glob("/run/user/*/bus")):
             uid = os.path.basename(os.path.dirname(bus))
@@ -423,31 +437,31 @@ let
             try:
                 user = pwd.getpwuid(int(uid)).pw_name
             except KeyError:
-                log("no passwd entry for uid %s; not restarting wireplumber" % uid)
+                log("no passwd entry for uid %s; not restarting wireplumber-camera" % uid)
                 continue
-            wireplumber = user_unit_state(user, "wireplumber.service")
-            if wireplumber is None:
+            camera = user_unit_state(user, CAMERA_SESSION_UNIT)
+            if camera is None:
                 continue
-            if wireplumber == "failed":
+            if camera == "failed":
                 steps = ("reset-failed", "restart")
-            elif wireplumber == "active":
+            elif camera == "active":
                 steps = ("restart",)
             elif user_unit_state(user, "pipewire.service") == "active":
-                # PipeWire is up but WirePlumber is not: bring it back.
+                # PipeWire is up but the camera instance is not: bring it back.
                 steps = ("restart",)
             else:
-                log("no audio session for %s; not starting wireplumber" % user)
+                log("no PipeWire session for %s; not starting wireplumber-camera" % user)
                 continue
-            log("refreshing wireplumber for %s (%s)" % (user, " + ".join(steps)))
+            log("refreshing wireplumber-camera for %s (%s)" % (user, " + ".join(steps)))
             for step in steps:
                 try:
-                    result = user_command(user, step, "wireplumber.service")
+                    result = user_command(user, step, CAMERA_SESSION_UNIT)
                 except (OSError, subprocess.SubprocessError) as exc:
-                    log("wireplumber %s for %s failed: %s" % (step, user, exc))
+                    log("wireplumber-camera %s for %s failed: %s" % (step, user, exc))
                     break
                 if result.returncode != 0:
                     log(
-                        "wireplumber %s for %s exited %d: %s"
+                        "wireplumber-camera %s for %s exited %d: %s"
                         % (
                             step,
                             user,
@@ -468,11 +482,11 @@ let
 
 
     def apply_and_refresh(dev, closed, last_refresh):
-        """Apply the state and, only if it changed, rescan WirePlumber.
+        """Apply the state and, only if it changed, rescan the camera instance.
 
-        Returns the monotonic timestamp of the last WirePlumber refresh; it is
-        passed back in so restarts stay at least MIN_REFRESH_SECONDS apart even
-        when the slider keeps flip-flopping.
+        Returns the monotonic timestamp of the last `wireplumber-camera`
+        refresh; it is passed back in so restarts stay at least
+        MIN_REFRESH_SECONDS apart even when the slider keeps flip-flopping.
         """
         action = apply_state(dev, closed)
         if action is None:
@@ -486,7 +500,7 @@ let
             # the restart below still runs, just late enough to keep systemd's
             # start limit out of reach.
             time.sleep(wait)
-        refresh_wireplumber()
+        refresh_camera_monitor()
         return time.monotonic()
 
 
@@ -564,8 +578,8 @@ let
                         continue
                     # Coalesce a burst: act only once the slider has been quiet
                     # for SETTLE_SECONDS, using the last value seen. ~1 s
-                    # open/close chatter thus yields a single WirePlumber
-                    # restart instead of one per edge.
+                    # open/close chatter thus yields a single
+                    # `wireplumber-camera` restart instead of one per edge.
                     try:
                         while drain_events(fd, buffered, SETTLE_SECONDS):
                             moved = take_shutter_values(buffered)
@@ -1261,10 +1275,63 @@ in
     ];
   };
 
+  # Camera monitoring lives in its own WirePlumber instance
+  # (`wireplumber-camera.service`, see below), so the main instance must not
+  # also open v4l2/libcamera: drop `hardware.video-capture` from the `main`
+  # profile. `main` keeps `hardware.audio` + `hardware.bluetooth` + policy, so
+  # a camera-shutter restart can no longer drop Bluetooth audio or re-probe
+  # ALSA/ADSP. This fragment only touches `main`; the built-in `video-capture`
+  # profile (`base` + `hardware.video-capture`) is untouched and is exactly
+  # what the split instance loads.
+  services.pipewire.wireplumber.extraConfig."52-mahua-split-camera" = {
+    "wireplumber.profiles" = {
+      main = {
+        "hardware.video-capture" = "disabled";
+      };
+    };
+  };
+
   environment.sessionVariables.ALSA_CONFIG_UCM2 = "${pkgs.alsa-ucm-conf-mahua}/share/alsa/ucm2";
   systemd.user.services = {
     pipewire.environment.ALSA_CONFIG_UCM2 = "${pkgs.alsa-ucm-conf-mahua}/share/alsa/ucm2";
     wireplumber.environment.ALSA_CONFIG_UCM2 = "${pkgs.alsa-ucm-conf-mahua}/share/alsa/ucm2";
+
+    # Split camera-only WirePlumber: `-p video-capture` loads just `base` +
+    # `hardware.video-capture` (monitor.v4l2 + monitor.libcamera) — no policy,
+    # no metadata, no ALSA/bluez monitor, so nothing here owns Bluetooth or
+    # audio. `mahua-camera-shutter` restarts only this unit.
+    #
+    # Lifecycle mirrors `wireplumber.service`: socket-activated PipeWire pulls
+    # it in (WantedBy), it dies with PipeWire (BindsTo) and restarts with it
+    # (PartOf). The hardening set is copied from the packaged unit and is safe
+    # for libcamera/v4l2 because `main` already ran the same monitors under it
+    # before this split. The audio-only environment of `wireplumber.service`
+    # (ALSA_CONFIG_UCM2/LV2_PATH/LADSPA_PATH) is deliberately NOT copied, and
+    # XDG_DATA_DIRS stays unset: the compiled-in `${pkgs.wireplumber}/share`
+    # provides `wireplumber.conf` + `scripts/`, while the `wireplumber-configs`
+    # fragments (`51-mahua-audio`, `51-bluez-a2dp-only`,
+    # `52-mahua-split-camera`) only tune ALSA/bluez/`main` and must not leak
+    # into the camera instance.
+    wireplumber-camera = {
+      description = "WirePlumber camera session manager (v4l2 + libcamera)";
+      wantedBy = [ "pipewire.service" ];
+      bindsTo = [ "pipewire.service" ];
+      after = [ "pipewire.service" ];
+      partOf = [ "pipewire.service" ];
+      serviceConfig = {
+        Type = "simple";
+        ExecStart = "${pkgs.wireplumber}/bin/wireplumber -p video-capture";
+        Restart = "on-failure";
+        Slice = "session.slice";
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+        NoNewPrivileges = true;
+        SystemCallArchitectures = "native";
+        # Same filter as the packaged unit, on one line: `@system-service` plus
+        # `mincore` (libcamera's buffer mapping).
+        SystemCallFilter = "@system-service mincore";
+      };
+    };
   };
 
   networking.firewall.enable = false;
@@ -1383,6 +1450,10 @@ in
   # The daemon discovers the evdev node (by the gpio-keys label or by the
   # capability bit) and the I2C client (by driver name) at run time, applies
   # the current state immediately, then blocks on the evdev node.
+  # Each change restarts only the split `wireplumber-camera.service` (see the
+  # WirePlumber block above), so the privacy switch never touches the main
+  # `wireplumber.service` and cannot drop Bluetooth audio or re-probe
+  # ALSA/ADSP.
   systemd.services.mahua-camera-shutter = {
     description = "Bind/unbind the OV08X40 camera around the 83QR privacy shutter";
     wantedBy = [ "multi-user.target" ];
