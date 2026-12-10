@@ -99,5 +99,11 @@ in
 
   home.packages = with pkgs; [
     bravePipeWire
+    # `github:amaanq/helium-flake` (flake input, not a local overlay). Its
+    # wrapper already expands NIXOS_OZONE_WL + WAYLAND_DISPLAY into
+    # `--ozone-platform-hint=auto --enable-features=WaylandWindowDecorations
+    # --enable-wayland-ime=true`, so no flags are passed here; user-level
+    # `--enable-features`/`--disable-features` overrides are opt-in only.
+    inputs.helium.packages.${pkgs.stdenv.hostPlatform.system}.default
   ];
 }

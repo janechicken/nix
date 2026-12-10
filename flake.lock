@@ -174,6 +174,26 @@
         "type": "github"
       }
     },
+    "helium": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796830873,
+        "narHash": "sha256-fonU3Wf/C0FskaMFWG8Q8gPTANEzv6ULoIVxlEQkLKg=",
+        "owner": "amaanq",
+        "repo": "helium-flake",
+        "rev": "1cab9b68441242e32a29826f747f5e79c9b6bdf8",
+        "type": "github"
+      },
+      "original": {
+        "owner": "amaanq",
+        "repo": "helium-flake",
+        "type": "github"
+      }
+    },
     "home-manager": {
       "inputs": {
         "nixpkgs": [
@@ -521,6 +541,7 @@
       "inputs": {
         "disko": "disko",
         "firefox-addons": "firefox-addons",
+        "helium": "helium",
         "home-manager": "home-manager",
         "nix-alien": "nix-alien",
         "nixcord": "nixcord",
