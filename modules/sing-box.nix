@@ -14,11 +14,20 @@
 # itself (it must be reachable directly for the WS/TLS handshake), private/LAN
 # ranges, and tailnet CGNAT space (100.64.0.0/10), so Tailscale keeps working.
 # DNS is DoH (1.1.1.1, no bootstrap domain needed) over the tunnel; only the
-# endpoint's own name resolves through direct DoH (1.1.1.1:443, IPv4-only,
+# endpoint's own name resolves through direct DoH (1.0.0.1:443, IPv4-only,
 # dialed straight out the physical interface). That bootstrap is deliberately
 # not the system resolver: on IPv4-only networks UDP/53 is often blocked and
 # /etc/resolv.conf may point at Tailscale MagicDNS, so `type = "local"` could
 # never resolve the endpoint and the tunnel would fail to start.
+#
+# The bootstrap uses a *different* DoH address (1.0.0.1) than the tunnelled
+# resolver (1.1.1.1) and is pinned to `direct` in `route.rules`, so it can never
+# fall through to `route.final` (`vless-out`) and re-enter the tunnel it is
+# bootstrapping. It is pinned by a route rule rather than `detour = "direct"`
+# on the DNS server because a detour to this config's empty `direct` outbound
+# makes sing-box refuse to start
+# (`start dns-transport: detour to an empty direct outbound makes no sense`);
+# `sing-box check` does not catch that, only `sing-box run` does.
 {
   config,
   lib,
@@ -51,12 +60,16 @@ let
             detour = "vless-out";
           }
           # Direct DoH by IP: no bootstrap domain, no UDP/53, no system
-          # resolver. No `detour`, so it dials out the auto-detected physical
-          # interface instead of looping back into the tunnel it bootstraps.
+          # resolver, and a different address (1.0.0.1) than `dns-remote` so the
+          # bootstrap can never collapse into the tunnelled server. No `detour`:
+          # the transport dials out the auto-detected physical interface, and
+          # `route.rules` pins 1.0.0.1:443 to `direct` so it cannot reach
+          # `route.final`. (A `detour = "direct"` here would abort startup — see
+          # the header comment.)
           {
             tag = "dns-direct";
             type = "https";
-            server = "1.1.1.1";
+            server = "1.0.0.1";
             server_port = 443;
             path = "/dns-query";
           }
@@ -140,6 +153,13 @@ let
           # The VLESS endpoint must be dialed directly to build the WS tunnel.
           {
             domain = [ "web.blowiematron.xyz" ];
+            outbound = "direct";
+          }
+          # The direct DoH bootstrap is pinned to `direct` explicitly, so it can
+          # never fall through to `route.final` (`vless-out`) and loop back into
+          # the tunnel it bootstraps.
+          {
+            ip_cidr = [ "1.0.0.1/32" ];
             outbound = "direct";
           }
         ];
