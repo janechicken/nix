@@ -13,6 +13,22 @@
 # Routing model: everything goes through the tunnel except the VLESS endpoint
 # itself (it must be reachable directly for the WS/TLS handshake), private/LAN
 # ranges, and tailnet CGNAT space (100.64.0.0/10), so Tailscale keeps working.
+#
+# Tailscale on filtered Wi-Fi (`pasco.k12.fl.us` poisons
+# controlplane.tailscale.com and blocks UDP/53) only works *through* the tunnel:
+# `tailscaled`'s control plane, DERP and upstream DNS queries have to enter
+# `sb-tun0` -> `vless-out` to escape the content filter, while peer traffic
+# (100.79.36.7, MagicDNS 100.100.100.100) must stay on `tailscale0`. Tailscale
+# installs `ip rule` entries at priority 5210 (`fwmark 0x80000 -> main`) and 5270
+# (`lookup 52` for 100.64.0.0/10 -> tailscale0); sing-box's `iproute2_rule_index`
+# defaults to 9000 and would therefore lose every lookup to them. Pinning it to
+# 5100 puts sing-box's policy routing *first* (tun for tailscaled's own sockets)
+# while `tun-in.route_exclude_address` keeps 100.64.0.0/10 + Tailscale's IPv6 ULA
+# out of `sb-tun0`'s routes, so those destinations miss table 2022 and fall
+# through to Tailscale's 5270 rule -> table 52 -> `tailscale0`. Same for the
+# QUIC/HTTP3 reject below: the outer VLESS hop is TCP-only, so browsers must be
+# pushed back to TCP/443 HTTP/2 instead of stalling on UDP/443.
+#
 # DNS is DoH (1.1.1.1, no bootstrap domain needed) over the tunnel; only the
 # endpoint's own name resolves through direct DoH (1.0.0.1:443, IPv4-only,
 # dialed straight out the physical interface). That bootstrap is deliberately
@@ -75,12 +91,14 @@ let
           }
         ];
         rules = [
-          # The endpoint name is A-only: an AAAA answer on an IPv4-only network
-          # just delays the dial, and `server` has no bootstrap of its own.
+          # The endpoint name resolves through the direct DoH bootstrap, not the
+          # tunnelled resolver (chicken-and-egg). No `strategy` here: the legacy
+          # DNS rule action option is deprecated in 1.14.0 (WARN on `sing-box
+          # run`) and `route.default_domain_resolver.strategy = "ipv4_only"`
+          # already makes the endpoint dial A-only.
           {
             domain = [ "web.blowiematron.xyz" ];
             server = "dns-direct";
-            strategy = "ipv4_only";
           }
         ];
         final = "dns-remote";
@@ -96,9 +114,23 @@ let
             "172.19.0.1/30"
             "fdfe:dcba:9876::1/126"
           ];
+          # sing-box's Linux TUN default is 9000 bytes, which browsers happily
+          # fill with data that then dies in the VLESS+WS/TLS encapsulation
+          # (jumbo frames are dropped by the path MTU) and stalls the page.
+          # 1400 leaves headroom for the outer headers.
+          mtu = 1400;
           auto_route = true;
           strict_route = true;
           stack = "mixed";
+          # Before Tailscale's 5210/5270 rules (see header): tailscaled's own
+          # sockets are then policy-routed into the tunnel...
+          iproute2_rule_index = 5100;
+          # ...while tailnet destinations stay out of `sb-tun0`'s routes, so
+          # they miss table 2022 and fall through to Tailscale's table 52.
+          route_exclude_address = [
+            "100.64.0.0/10"
+            "fd7a:115c:a1e0::/48"
+          ];
         }
       ];
 
@@ -140,6 +172,18 @@ let
           {
             protocol = "dns";
             action = "hijack-dns";
+          }
+          # QUIC/HTTP3 never survives the TCP-only VLESS+WS hop, and a dropped
+          # UDP/443 just stalls the browser until its own timeout. Rejecting it
+          # locally makes browsers fall back to TCP/443 HTTP/2 immediately.
+          {
+            protocol = "quic";
+            action = "reject";
+          }
+          {
+            network = "udp";
+            port = 443;
+            action = "reject";
           }
           {
             ip_is_private = true;
