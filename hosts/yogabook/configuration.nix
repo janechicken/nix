@@ -506,6 +506,7 @@ in
     ../../modules/nix-ld.nix
     ../../modules/networking.nix
     ../../modules/tailscale.nix
+    ../../modules/sing-box.nix
     ../../modules/virtualisation.nix
     ../../modules/hyprland.nix
     ../../modules/joyshockmapper.nix
