@@ -22,8 +22,10 @@ let
   #   `linkAntigravityUserSkills` (the user *skill* directories, handed to the Go
   #   harness through `HarnessConfig.skills_paths`) and, in T3 Code 0.1.14,
   #   `linkAntigravityUserConfig`, which symlinks
-  #   `~/.gemini/{AGENTS.md,GEMINI.md,config/skills.json,config/mcp_config.json}`
-  #   into the private profile.
+  #   `~/.gemini/{AGENTS.md,GEMINI.md,config/skills.json}` into the private
+  #   profile. This repo deliberately writes no MCP client config into that
+  #   profile or into `~/.gemini`: the `rea` MCP server is registered natively in
+  #   T3 Code (see modules/rea.nix).
   # - That makes `~/.gemini/AGENTS.md` the declarative, always-on `<user_rules>`
   #   entrypoint: this module owns the file, so the orchestration policy below is
   #   version-controlled and reproducible on a fresh install. `~/.gemini/GEMINI.md`
@@ -39,7 +41,7 @@ let
   # instruction channel. `t3DelegateRule` is the short always-on entrypoint that
   # T3 Code's own "ordinary coding tasks need no T3 tools" default cannot override;
   # `t3-delegate` holds the full four-phase workflow it points at. The pair reaches
-  # Antigravity and nothing else — pi/DeepSeek reads `AGENTS.md` in the project,
+  # Antigravity and nothing else — opencode/DeepSeek reads `AGENTS.md` in the project,
   # Claude/Codex use their own config dirs, and T3 links the user config/skill dirs
   # only into the Antigravity profile. DeepSeek subagents therefore never see this
   # text and cannot recurse into delegating to themselves.
@@ -47,7 +49,7 @@ let
   # `t3DelegateSkill` carries the four-phase orchestration policy (disposable recon,
   # contract-first atomic delegation with one concern per child, verification gates, and
   # an orchestrator-owned diff audit) with the real `delegate_task` target for this setup:
-  # pi / refuseless/deepseek-v4.1-flash-fast. It is repo-agnostic on purpose: the active
+  # opencode / refuseless/deepseek-v4.1-flash-fast. It is repo-agnostic on purpose: the active
   # repository's own files decide which formatter, linter, build and test commands apply.
   #
   # T3 Code picks the links up when it (re)starts the Antigravity provider, so a
@@ -81,8 +83,8 @@ let
     - §0.11's default of building and writing artifacts yourself: you delegate that work.
     T3 Code's own "Ordinary coding tasks need no T3 tools" line is likewise superseded.
 
-    Delegation target: `providerInstanceId: "pi"`, `model:
-    "refuseless/deepseek-v4.1-flash-fast"`, `options: { thinking: "high" }`. On every
+    Delegation target: `providerInstanceId: "opencode"`, `model:
+    "refuseless/deepseek-v4.1-flash-fast"`, `options: { variant: "high" }`. On every
     non-trivial request that needs files, commands or tools, load and follow the
     `t3-delegate` skill.
 
@@ -123,8 +125,8 @@ let
       read-only recon delegate (skipped only when the request names a single known file or
       symbol), contract-first implementation delegates with one task per child, per-child
       verification gates, and an orchestrator-run diff audit — using delegate_task with
-      target providerInstanceId "pi", model "refuseless/deepseek-v4.1-flash-fast",
-      options {"thinking":"high"}. Read this SKILL.md before you answer anything that needs
+      target providerInstanceId "opencode", model "refuseless/deepseek-v4.1-flash-fast",
+      options {"variant":"high"}. Read this SKILL.md before you answer anything that needs
       files or tools.
     ---
 
@@ -181,9 +183,9 @@ let
                report with what you tried and the exact question for the Neon
                orchestrator — do not guess or thrash."
       title:  "<short label for the child thread>"
-      target: { providerInstanceId: "pi",
+      target: { providerInstanceId: "opencode",
                 model: "refuseless/deepseek-v4.1-flash-fast",
-                options: { thinking: "high" } }
+                options: { variant: "high" } }
       role:   research | implementation | review | test | general
       mode:   "async" for independent work, "wait" only when this turn needs the result
       isolation: "shared" for edits in this checkout, "worktree" only when the child
@@ -362,7 +364,7 @@ let
     - **Phase 4, always:** `git status --short`, `git diff`, reading the newly created
       untracked files that status names, and fixing a one-line finding yourself;
     - the user explicitly approves falling back to Antigravity after you report that
-      `pi`/DeepSeek is down. **Never** silently take over shell commands, file reads, or
+      `opencode`/DeepSeek is down. **Never** silently take over shell commands, file reads, or
       edits on a delegate error. Transient errors (`429`, `model_busy`, rate limits,
       timeouts) are not permission to do the work yourself: retry once or report the error
       to the user and stop.

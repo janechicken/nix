@@ -27,10 +27,6 @@
     };
     nixwrap.url = "github:rti/nixwrap";
     renix.url = "github:ironfisto/renix?dir=main";
-    pi-nix = {
-      url = "github:lukasl-dev/pi.nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
     helium = {
       url = "github:amaanq/helium-flake";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -48,7 +44,6 @@
       nix-alien,
       sops-nix,
       nixwrap,
-      pi-nix,
       ...
     }:
     let

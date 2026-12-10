@@ -22,7 +22,7 @@
     ../../modules/dolphin.nix
     ../../modules/chess.nix
     ../../modules/zed.nix
-    ../../modules/pi.nix
+    ../../modules/opencode.nix
     ../../modules/t3code.nix
     ../../modules/antigravity.nix
     ../../modules/messaging.nix

@@ -23,32 +23,15 @@
 #    ida_pro_mcp/idalib_supervisor.py. IDADIR points at the out-of-band IDA
 #    install that pkgs.ida-pro wraps.
 #
-# 2. The `rea mcp` server registration in each agent client. REA itself is a
-#    stdio MCP server; `REA_ANALYSIS_PROVIDER=ida` pins the provider so no
-#    interactive `rea setup` selection is needed.
+# 2. The `rea mcp` server itself. REA is a stdio MCP server;
+#    `REA_ANALYSIS_PROVIDER=ida` pins the provider so no interactive
+#    `rea setup` selection is needed. It is registered natively in T3 Code
+#    (Settings -> MCP servers), not per harness from this repo.
 #
 # IDA Pro is native on both hosts (x86_64-linux on jane-pc, arm64 on the
 # Snapdragon yogabook), so nothing here is arch-gated.
 # ===========================================================================
 let
-  # REA is a stdio MCP server in every client below.
-  reaMcpServer = {
-    command = "${pkgs.rea}/bin/rea";
-    args = [ "mcp" ];
-    env = {
-      REA_ANALYSIS_PROVIDER = "ida";
-      REA_IDA_MCP_CONFIG = "${config.xdg.configHome}/rea/ida-mcp.json";
-      NO_UPDATE_NOTIFIER = "1";
-    };
-  };
-
-  # T3 Code runs Antigravity with a private GEMINI_HOME:
-  # ~/.t3/userdata/providers/antigravity/<sha256(instanceId)>/. The built-in
-  # provider's instanceId is "antigravity", so this is its profile directory.
-  # Both configs below are written with `force` because Antigravity creates an
-  # empty mcp_config.json on first run.
-  antigravityProfileHash = builtins.hashString "sha256" "antigravity";
-
   idaMcpRegistration = {
     command = "${pkgs.ida-pro}/bin/idalib-mcp";
     args = [
@@ -88,24 +71,10 @@ in
   xdg.dataFile."icons/hicolor/128x128/apps/ida-pro.png".source =
     config.lib.file.mkOutOfStoreSymlink "${config.home.homeDirectory}/.local/opt/ida/appico.png";
 
-  # pi coding agent: `deferred` keeps ~270 REA tools out of every request
-  # until tool_search loads one. pi's `timeout` is per-request *seconds*.
-  programs.pi.coding-agent.mcp.mcpServers.rea = reaMcpServer // {
-    description = "Reverse-engineer native binaries (via IDA Pro), Electron/JS apps, .NET assemblies, and firmware.";
-    exposure = "deferred";
-    timeout = 1800;
-  };
-
-  # Antigravity ACP under T3 Code (private profile) and standalone Antigravity
-  # IDE (`~/.gemini`). Both read `<GEMINI_HOME>/config/mcp_config.json`.
-  home.file.".t3/userdata/providers/antigravity/${antigravityProfileHash}/config/mcp_config.json" = {
-    text = builtins.toJSON { mcpServers.rea = reaMcpServer; };
-    force = true;
-  };
-  home.file.".gemini/config/mcp_config.json" = {
-    text = builtins.toJSON { mcpServers.rea = reaMcpServer; };
-    force = true;
-  };
+  # The `rea` MCP server (`rea mcp`, with REA_ANALYSIS_PROVIDER=ida and
+  # REA_IDA_MCP_CONFIG=${config.xdg.configHome}/rea/ida-mcp.json) is registered
+  # natively in T3 Code (Settings -> MCP servers), so no per-harness MCP client
+  # config is written here.
 
   # REA's own skill, symlinked where Antigravity looks for user skills
   # (T3 Code links this directory into the ACP profile, see modules/antigravity.nix).

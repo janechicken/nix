@@ -6,13 +6,18 @@
 }:
 
 let
-  # `pi` (pi-nix) is not a nixpkgs wrapper flag: T3 Code's pi provider spawns the
-  # bare `pi` command (packages/provider-pi `binaryPath: "pi"`), so it has to be
-  # on the desktop app's PATH. Putting it in the wrapper keeps the pi provider
-  # working even when t3code-desktop is started without the home-manager session
-  # PATH (systemd unit, rofi/`hyprctl dispatch exec`, desktop entry).
-  piEnabled = config.programs.pi.coding-agent.enable or false;
-  piPackage = lib.optional piEnabled config.programs.pi.coding-agent.finalPackage;
+  # T3 Code's OpenCode provider spawns the bare `opencode` command, so it has to
+  # be on the desktop app's PATH. `enableOpencode` puts it there inside the
+  # wrapper, which keeps the provider working even when t3code-desktop is started
+  # without the home-manager session PATH (systemd unit, rofi/`hyprctl dispatch
+  # exec`, desktop entry).
+  #
+  # `programs.opencode.package` is nullable, so fall back to nixpkgs' `opencode`.
+  opencodePackage =
+    let
+      configured = config.programs.opencode.package or null;
+    in
+    if configured == null then pkgs.opencode else configured;
   t3codePkg = pkgs.t3code.override {
     enableCodex = true;
     enableConnect = true;
@@ -20,7 +25,8 @@ let
     enableGit = true;
     enableNodeRuntime = true;
     enableResourceMonitor = true;
-    extraRuntimePackages = piPackage;
+    enableOpencode = true;
+    opencode = opencodePackage;
   };
 
   t3Home = "${config.home.homeDirectory}/.t3";
@@ -155,10 +161,10 @@ in
   # staying on the pinned nixpkgs means linux-mahua / mesa-mahua keep their
   # existing store paths (no rebuild).
   #
-  # Wrapper PATH: codex + gh + git (nixpkgs defaults) plus nodejs and pi.
+  # Wrapper PATH: codex + gh + git (nixpkgs defaults) plus nodejs and opencode.
   # Codex is kept even though the app currently has it disabled, so enabling the
-  # provider in the UI needs no rebuild. Claude / OpenCode / Cursor / jj / glab
-  # are left off — they are not used here.
+  # provider in the UI needs no rebuild. Claude / Cursor / jj / glab are left
+  # off — they are not used here.
   #
   # nodejs is required, not optional: upstream's release binaries are compiled
   # executables, and the Antigravity provider (plus local device support) resolves
@@ -231,7 +237,7 @@ in
       StartLimitIntervalSec = 0;
       # `nh home switch` runs `sd-switch`, which defaults to `StopStart` for a
       # changed unit: a `StopUnit` D-Bus job followed by a later `StartUnit`.
-      # Stopping `t3code.service` tears down its `t3code-pi-*.scope` children,
+      # Stopping `t3code.service` tears down its `t3code-opencode-*.scope` children,
       # and killing those kills `sd-switch` itself (it runs inside such a scope
       # when the switch is started from a T3 Code agent), so the second call
       # never lands and the server stays down. `restart` makes sd-switch issue

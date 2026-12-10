@@ -485,7 +485,7 @@ imports = [
   ../../modules/desktop.nix        # Desktop environment
   ../../modules/audio.nix          # Audio support
   ../../modules/steam.nix          # Gaming
-  ../../modules/pi.nix             # pi coding agent
+  ../../modules/opencode.nix       # OpenCode coding agent
   inputs.sops-nix.nixosModules.sops
   ../../secrets/sops-nix.nix
 ];
