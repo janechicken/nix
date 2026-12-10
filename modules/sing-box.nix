@@ -14,7 +14,11 @@
 # itself (it must be reachable directly for the WS/TLS handshake), private/LAN
 # ranges, and tailnet CGNAT space (100.64.0.0/10), so Tailscale keeps working.
 # DNS is DoH (1.1.1.1, no bootstrap domain needed) over the tunnel; only the
-# endpoint's own name resolves through local DNS.
+# endpoint's own name resolves through direct DoH (1.1.1.1:443, IPv4-only,
+# dialed straight out the physical interface). That bootstrap is deliberately
+# not the system resolver: on IPv4-only networks UDP/53 is often blocked and
+# /etc/resolv.conf may point at Tailscale MagicDNS, so `type = "local"` could
+# never resolve the endpoint and the tunnel would fail to start.
 {
   config,
   lib,
@@ -46,15 +50,24 @@ let
             server = "1.1.1.1";
             detour = "vless-out";
           }
+          # Direct DoH by IP: no bootstrap domain, no UDP/53, no system
+          # resolver. No `detour`, so it dials out the auto-detected physical
+          # interface instead of looping back into the tunnel it bootstraps.
           {
             tag = "dns-direct";
-            type = "local";
+            type = "https";
+            server = "1.1.1.1";
+            server_port = 443;
+            path = "/dns-query";
           }
         ];
         rules = [
+          # The endpoint name is A-only: an AAAA answer on an IPv4-only network
+          # just delays the dial, and `server` has no bootstrap of its own.
           {
             domain = [ "web.blowiematron.xyz" ];
             server = "dns-direct";
+            strategy = "ipv4_only";
           }
         ];
         final = "dns-remote";
@@ -103,7 +116,11 @@ let
 
       route = {
         auto_detect_interface = true;
-        default_domain_resolver = "dns-direct";
+        # Same IPv4-only reasoning for any other domain-needing dial.
+        default_domain_resolver = {
+          server = "dns-direct";
+          strategy = "ipv4_only";
+        };
         rules = [
           # Sniff first so the DNS rule below can match by protocol.
           { action = "sniff"; }
