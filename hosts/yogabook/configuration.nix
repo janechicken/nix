@@ -1193,11 +1193,6 @@ in
     "w- /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us - - - - 1000"
   ];
 
-  # Avoid tailscaled's offline IPv6 controlplane/logtail retry loop (~0.1-0.3 W
-  # + constant journal churn when logged out). Keep the package and unit
-  # installed so `sudo systemctl start tailscaled` still works on demand.
-  systemd.services.tailscaled.wantedBy = lib.mkForce [ ];
-
   # Brave managed policy for lower browser-open idle draw: suspend inactive
   # background tabs (Memory Saver) so they stop firing JS timers, and keep
   # background apps / metrics off while leaving foreground scrolling at 60 Hz.
