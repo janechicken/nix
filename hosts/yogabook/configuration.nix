@@ -246,7 +246,9 @@ let
     Runs once at boot (applying the current slider state) and then blocks on
     the evdev node. Every bind/unbind is followed by a WirePlumber restart,
     because libcamera's "simple" pipeline does not hotplug /dev/media0 subdev
-    bind/unbind events. Stdlib only.
+    bind/unbind events. Shutter edges are coalesced: a burst of chatter is
+    collapsed into one restart after the switch settles, and restarts are
+    spaced out so systemd's default start limit is never tripped. Stdlib only.
     """
 
     import errno
@@ -254,6 +256,7 @@ let
     import glob
     import os
     import pwd
+    import select
     import struct
     import subprocess
     import sys
@@ -267,6 +270,14 @@ let
 
     # struct input_event on 64-bit Linux: tv_sec, tv_usec, type, code, value.
     INPUT_EVENT = struct.Struct("<qqHHi")
+
+    # A shutter burst (e.g. ~1 s open/close chatter) must stay quiet for
+    # SETTLE_SECONDS before a WirePlumber restart, and restarts are never
+    # closer than MIN_REFRESH_SECONDS apart. Both exist to stay well under
+    # systemd's default StartLimitBurst=5 / StartLimitIntervalSec=10s, which
+    # otherwise trips and leaves wireplumber failed until someone resets it.
+    SETTLE_SECONDS = 2.0
+    MIN_REFRESH_SECONDS = 4.0
 
     # _IOC(_IOC_READ, 'E', 0x1b, sizeof(unsigned long)) -> 0x8008451b on 64-bit.
     _IOC_READ = 2
@@ -372,12 +383,38 @@ let
         return action
 
 
+    def user_command(user, *args):
+        """Run `systemctl --user <args>` inside user's session; return result."""
+        return subprocess.run(
+            [SYSTEMCTL, "--machine=%s@.host" % user, "--user"] + list(args),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=5,
+        )
+
+
+    def user_unit_state(user, unit):
+        """Return the `is-active` state of unit in user's session, or None."""
+        try:
+            result = user_command(user, "is-active", unit)
+        except (OSError, subprocess.SubprocessError) as exc:
+            log("cannot query %s for %s: %s" % (unit, user, exc))
+            return None
+        return result.stdout.decode("utf-8", "replace").strip()
+
+
     def refresh_wireplumber():
-        """Restart WirePlumber in every active user session.
+        """Restart WirePlumber in every user session that runs it.
 
         libcamera's "simple" pipeline only enumerates /dev/media0 subdevs when
         WirePlumber starts, so an ov08x40 bind/unbind is invisible to it.
-        try-restart leaves sessions without WirePlumber untouched.
+
+        `reset-failed` followed by `try-restart` is a trap: reset-failed moves
+        a failed unit to inactive (dead), where try-restart is a no-op, so a
+        start-limit failure would never recover. Failed units are therefore
+        reset and then restarted explicitly. Sessions with neither
+        WirePlumber (active or failed) nor PipeWire active are skipped so no
+        WirePlumber is spawned in headless/non-audio sessions.
         """
         for bus in sorted(glob.glob("/run/user/*/bus")):
             uid = os.path.basename(os.path.dirname(bus))
@@ -388,31 +425,37 @@ let
             except KeyError:
                 log("no passwd entry for uid %s; not restarting wireplumber" % uid)
                 continue
-            try:
-                result = subprocess.run(
-                    [
-                        SYSTEMCTL,
-                        "--machine=%s@.host" % user,
-                        "--user",
-                        "try-restart",
-                        "wireplumber.service",
-                    ],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    timeout=5,
-                )
-            except (OSError, subprocess.SubprocessError) as exc:
-                log("wireplumber restart for %s failed: %s" % (user, exc))
+            wireplumber = user_unit_state(user, "wireplumber.service")
+            if wireplumber is None:
                 continue
-            if result.returncode != 0:
-                log(
-                    "wireplumber restart for %s exited %d: %s"
-                    % (
-                        user,
-                        result.returncode,
-                        result.stdout.decode("utf-8", "replace").strip(),
+            if wireplumber == "failed":
+                steps = ("reset-failed", "restart")
+            elif wireplumber == "active":
+                steps = ("restart",)
+            elif user_unit_state(user, "pipewire.service") == "active":
+                # PipeWire is up but WirePlumber is not: bring it back.
+                steps = ("restart",)
+            else:
+                log("no audio session for %s; not starting wireplumber" % user)
+                continue
+            log("refreshing wireplumber for %s (%s)" % (user, " + ".join(steps)))
+            for step in steps:
+                try:
+                    result = user_command(user, step, "wireplumber.service")
+                except (OSError, subprocess.SubprocessError) as exc:
+                    log("wireplumber %s for %s failed: %s" % (step, user, exc))
+                    break
+                if result.returncode != 0:
+                    log(
+                        "wireplumber %s for %s exited %d: %s"
+                        % (
+                            step,
+                            user,
+                            result.returncode,
+                            result.stdout.decode("utf-8", "replace").strip(),
+                        )
                     )
-                )
+                    break
 
 
     def apply_state(dev, closed):
@@ -424,14 +467,54 @@ let
         return None
 
 
-    def apply_and_refresh(dev, closed):
-        """Apply the state and, only if it changed, rescan WirePlumber."""
+    def apply_and_refresh(dev, closed, last_refresh):
+        """Apply the state and, only if it changed, rescan WirePlumber.
+
+        Returns the monotonic timestamp of the last WirePlumber refresh; it is
+        passed back in so restarts stay at least MIN_REFRESH_SECONDS apart even
+        when the slider keeps flip-flopping.
+        """
         action = apply_state(dev, closed)
+        if action is None:
+            return last_refresh
         if action == "bind":
             # Let udev finish creating /dev/v4l-subdev* before the rescan.
             time.sleep(0.3)
-        if action is not None:
-            refresh_wireplumber()
+        wait = last_refresh + MIN_REFRESH_SECONDS - time.monotonic()
+        if wait > 0:
+            # Cooldown, not a dropped refresh: the state is already applied and
+            # the restart below still runs, just late enough to keep systemd's
+            # start limit out of reach.
+            time.sleep(wait)
+        refresh_wireplumber()
+        return time.monotonic()
+
+
+    def drain_events(fd, buffered, timeout):
+        """Read whatever input events are ready into buffered.
+
+        Wait at most timeout seconds (None blocks); return False on timeout.
+        Raise EOFError when the node reports EOF; OSError propagates.
+        """
+        readable, _, _ = select.select([fd], [], [], timeout)
+        if not readable:
+            return False
+        data = os.read(fd, INPUT_EVENT.size * 32)
+        if not data:
+            raise EOFError
+        buffered += data
+        return True
+
+
+    def take_shutter_values(buffered):
+        """Consume complete input_event records; return SW_CAMERA_LENS_COVER values."""
+        values = []
+        while len(buffered) >= INPUT_EVENT.size:
+            _sec, _usec, etype, code, value = INPUT_EVENT.unpack_from(buffered, 0)
+            del buffered[:INPUT_EVENT.size]
+            if etype == EV_SW and code == SW_CAMERA_LENS_COVER:
+                values.append(1 if value else 0)
+        return values
 
 
     def main():
@@ -462,12 +545,42 @@ let
             except OSError as exc:
                 log("EVIOCGSW on %s failed: %s" % (node, exc))
                 return 0
-            apply_and_refresh(dev, 1 if state & (1 << SW_CAMERA_LENS_COVER) else 0)
+            # No prior restart, so the boot-time apply is never delayed.
+            last_refresh = time.monotonic() - MIN_REFRESH_SECONDS
+            last_refresh = apply_and_refresh(
+                dev,
+                1 if state & (1 << SW_CAMERA_LENS_COVER) else 0,
+                last_refresh,
+            )
             log("watching %s for SW_CAMERA_LENS_COVER on %s" % (node, dev))
 
+            buffered = bytearray()
             while True:
                 try:
-                    data = os.read(fd, INPUT_EVENT.size)
+                    while not drain_events(fd, buffered, None):
+                        pass
+                    latest = take_shutter_values(buffered)
+                    if not latest:
+                        continue
+                    # Coalesce a burst: act only once the slider has been quiet
+                    # for SETTLE_SECONDS, using the last value seen. ~1 s
+                    # open/close chatter thus yields a single WirePlumber
+                    # restart instead of one per edge.
+                    try:
+                        while drain_events(fd, buffered, SETTLE_SECONDS):
+                            moved = take_shutter_values(buffered)
+                            if moved:
+                                latest = moved
+                    except EOFError:
+                        # Node gone mid-burst: apply the last state seen before
+                        # leaving, as the per-edge version did.
+                        apply_and_refresh(dev, latest[-1], last_refresh)
+                        log("%s reached EOF; exiting" % node)
+                        return 0
+                    last_refresh = apply_and_refresh(dev, latest[-1], last_refresh)
+                except EOFError:
+                    log("%s reached EOF; exiting" % node)
+                    return 0
                 except OSError as exc:
                     if exc.errno == errno.EINTR:
                         continue
@@ -475,14 +588,6 @@ let
                         log("%s disappeared; exiting" % node)
                         return 0
                     raise
-                if not data:
-                    log("%s reached EOF; exiting" % node)
-                    return 0
-                for offset in range(0, len(data) - INPUT_EVENT.size + 1,
-                                    INPUT_EVENT.size):
-                    _sec, _usec, etype, code, value = INPUT_EVENT.unpack_from(data, offset)
-                    if etype == EV_SW and code == SW_CAMERA_LENS_COVER:
-                        apply_and_refresh(dev, 1 if value else 0)
         finally:
             os.close(fd)
 
