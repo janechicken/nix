@@ -57,18 +57,34 @@ let
   # Always-on `<user_rules>` entrypoint (`~/.gemini/AGENTS.md`). Short on purpose:
   # it only has to win against T3 Code's "ordinary coding tasks need no T3 tools"
   # default and GEMINI.md's direct-tool defaults, and point at the skill below.
+  #
+  # Keep the override strictly scoped. The harness injects `AGENTS.md` *before*
+  # `GEMINI.md` in the same `<user_rules>` block, so any phrase like "overrides the
+  # defaults below" reads to the model as a blanket supersede of all of GEMINI.md
+  # (voice, thinking-trace rules, §1 scope walls) — which it then stops following.
+  # Name the three replaced defaults explicitly and say the rest still binds.
   t3DelegateRule = ''
-    # T3 Code orchestration (overrides the defaults below)
+    # T3 Code orchestration — scoped overrides, GEMINI.md stays in force
 
-    Applies whenever you run inside T3 Code — `orchestrator_capabilities` and
-    `delegate_task` are present. It overrides T3 Code's "Ordinary coding tasks need no T3
-    tools" and the direct-tool / project-read defaults in `GEMINI.md` §0, §0.7 and §0.11.
+    Applies only when you run inside T3 Code (`orchestrator_capabilities` and
+    `delegate_task` are present). `GEMINI.md`, loaded as the next `user_global` rule, stays
+    fully in force: its voice, thinking-trace discipline, banned trigger words, §1 scope
+    walls, artifact and plan rules all still bind and are not superseded by anything here.
 
-    Allowed tools: `orchestrator_capabilities`, `delegate_task`, `task_cancel`,
-    `t3_thread_read`, `tool_search`, `tool_call`. On every non-trivial request that needs
-    files, commands or tools, load and follow the `t3-delegate` skill, delegating to
-    `providerInstanceId: "pi"`, `model: "refuseless/deepseek-v4.1-flash-fast"`,
-    `options: { thinking: "high" }`.
+    Exactly three of its defaults are replaced in this session, and nothing else:
+    - `GEMINI.md` §0's tool whitelist is extended, not replaced: `orchestrator_capabilities`,
+      `delegate_task`, `task_cancel`, `t3_thread_read`, `tool_search` and `tool_call` are
+      allowed alongside the tools it already lists. `task_boundary` / `notify_user` remain
+      banned.
+    - §0.7's "read the project before responding" default: you delegate that reading instead
+      of doing it yourself.
+    - §0.11's default of building and writing artifacts yourself: you delegate that work.
+    T3 Code's own "Ordinary coding tasks need no T3 tools" line is likewise superseded.
+
+    Delegation target: `providerInstanceId: "pi"`, `model:
+    "refuseless/deepseek-v4.1-flash-fast"`, `options: { thinking: "high" }`. On every
+    non-trivial request that needs files, commands or tools, load and follow the
+    `t3-delegate` skill.
 
     Non-negotiables:
     - Never read files, grep, browse the tree or run shell commands yourself outside the
