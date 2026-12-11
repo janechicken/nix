@@ -22,11 +22,17 @@ let
       name,
       context,
       variants,
+      vision ? true,
     }:
     {
       inherit name;
+      attachment = vision;
       reasoning = true;
       tool_call = true;
+      modalities = {
+        input = [ "text" ] ++ (if vision then [ "image" ] else [ ]);
+        output = [ "text" ];
+      };
       # Both gateways stream the reasoning trace on `reasoning_content`.
       interleaved = {
         field = "reasoning_content";
@@ -124,6 +130,9 @@ in
               name = "GLM 5.3 Abliterated";
               context = 1048576;
               variants = refuselessEfforts;
+              # The only Refuseless model whose /v1/models entry reports
+              # "vision": false; everything else on the shelf is multimodal.
+              vision = false;
             };
             "glm-5.3-flash-abliterated" = mkModel {
               name = "GLM 5.3 Flash Abliterated";
