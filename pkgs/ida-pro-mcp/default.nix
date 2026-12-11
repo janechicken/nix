@@ -37,6 +37,15 @@ python3.pkgs.buildPythonApplication {
 
   nativeBuildInputs = [ makeWrapper ];
 
+  # REA pages through `list_funcs` / `find_regex` (hundreds of RPC calls per
+  # IDB), and both handlers rebuilt their full result set on every call:
+  # `list_funcs` ran get_function() over every function in the database before
+  # slicing one page, `find_regex` ran regex.search() over every cached string
+  # just to skip `offset` matches. The patch answers match-all queries from
+  # IDA's indexed function list / the string cache directly (O(page)) and only
+  # falls back to the full scan when a filter/regex is actually present.
+  patches = [ ./paginate-fast-path.patch ];
+
   # Every tool result is serialized and rejected when it exceeds
   # OUTPUT_LIMIT_MAX_CHARS (50 KB upstream), which is far too small for the
   # bulk listings REA's provider pages through (`list_strings`,

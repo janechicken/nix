@@ -1,0 +1,313 @@
+--- a/src/ida/IdaProviderMetadata.ts
++++ b/src/ida/IdaProviderMetadata.ts
+@@ -23,4 +23,14 @@
+   "analyze_function",
+   "resolve_containing_procedure",
+   "list_documents",
++  "read_binary_inventory_summary",
+ ] as const satisfies readonly Exclude<AnalysisOperation, "health">[]);
++
++/** Public analyst tools backed by these observations; aggregates stay internal. */
++export const IDA_PUBLIC_OPERATIONS = Object.freeze(
++  IDA_OPERATIONS.map((operation) =>
++    operation === "read_binary_inventory_summary"
++      ? ("binary_overview" as const)
++      : operation,
++  ),
++);
+--- a/src/ida/IdaProviderCapabilities.ts
++++ b/src/ida/IdaProviderCapabilities.ts
+@@ -10,6 +10,7 @@
+ 
+ /** Operations only the modern headless profile implements. */
+ const HEADLESS_ONLY_OPERATIONS: ReadonlySet<IdaOperation> = new Set([
++  "read_binary_inventory_summary",
+   "resolve_containing_procedure",
+ ]);
+ 
+--- a/src/ida/IdaProtocolValues.ts
++++ b/src/ida/IdaProtocolValues.ts
+@@ -2,13 +2,20 @@
+ import { jsonValueSchema } from "../domain/jsonValue.js";
+ import { AnalysisProtocolError } from "../domain/analysisErrorCore.js";
+ 
++/** Canonical spelling of an already parsed IDA coordinate. */
++export const idaCoordinate = (value: bigint): string =>
++  `0x${value.toString(16)}`;
++
+ /** Normalize an IDA hexadecimal coordinate without passing through a JavaScript number. */
+ export const idaAddressSchema = z
+   .string()
+   .regex(/^(?:0x)?[0-9a-f]+$/iu)
+-  .transform(
+-    (value) =>
+-      `0x${BigInt(value.startsWith("0x") || value.startsWith("0X") ? value : `0x${value}`).toString(16)}`,
++  .transform((value) =>
++    idaCoordinate(
++      BigInt(
++        value.startsWith("0x") || value.startsWith("0X") ? value : `0x${value}`,
++      ),
++    ),
+   );
+ 
+ /**
+@@ -275,6 +282,45 @@
+   .regex(/^0x[0-9a-f]+$/iu)
+   .pipe(z.transform((value) => BigInt(value)));
+ 
++/** The interval facts both survey projections must agree on. */
++interface SurveySegmentFacts {
++  readonly start: bigint;
++  readonly end: bigint;
++  readonly size?: bigint | undefined;
++}
++
++/** Reject a survey whose segment intervals or their reported count disagree. */
++const surveySegmentConsistency = (
++  {
++    statistics,
++    segments,
++  }: {
++    readonly statistics?:
++      | { readonly total_segments?: number | undefined }
++      | undefined;
++    readonly segments: readonly SurveySegmentFacts[];
++  },
++  context: z.RefinementCtx,
++): void => {
++  if (
++    statistics?.total_segments !== undefined &&
++    statistics.total_segments !== segments.length
++  )
++    context.addIssue({
++      code: "custom",
++      message: "survey segment count disagrees with its statistics",
++    });
++  for (const { start, end, size } of segments) {
++    // A malformed row has already reported its own issue; refinements still run.
++    if (typeof start !== "bigint" || typeof end !== "bigint") continue;
++    if (start >= end || (size !== undefined && size !== end - start))
++      context.addIssue({
++        code: "custom",
++        message: "survey segment bounds are reversed or inconsistent",
++      });
++  }
++};
++
+ /**
+  * The minimal `survey_binary` reply, reduced to validated segment intervals
+  * (exclusive ends). Any malformed, reversed or inconsistent fact rejects the
+@@ -299,25 +345,41 @@
+       .min(1),
+   })
+   .passthrough()
+-  .superRefine(({ statistics, segments }, context) => {
+-    if (
+-      statistics?.total_segments !== undefined &&
+-      statistics.total_segments !== segments.length
+-    )
+-      context.addIssue({
+-        code: "custom",
+-        message: "survey segment count disagrees with its statistics",
+-      });
+-    for (const { start, end, size } of segments) {
+-      // A malformed row has already reported its own issue; refinements still run.
+-      if (typeof start !== "bigint" || typeof end !== "bigint") continue;
+-      if (start >= end || (size !== undefined && size !== end - start))
+-        context.addIssue({
+-          code: "custom",
+-          message: "survey segment bounds are reversed or inconsistent",
+-        });
+-    }
+-  });
++  .superRefine(surveySegmentConsistency);
++
++/**
++ * The same minimal `survey_binary` reply read as a whole-binary inventory: the
++ * reported counts, the image base the upstream records, and every segment with
++ * its permissions. A count that disagrees with the reported layout rejects the
++ * reply, so an overview never states facts IDA did not establish.
++ */
++export const surveyOverviewSchema = z
++  .object({
++    metadata: z
++      .object({ base_address: idaAddressSchema.optional() })
++      .passthrough()
++      .optional(),
++    statistics: z
++      .object({
++        total_functions: z.int().nonnegative(),
++        total_strings: z.int().nonnegative(),
++        total_segments: z.int().nonnegative().optional(),
++      })
++      .passthrough(),
++    segments: z.array(
++      z
++        .object({
++          name: z.string(),
++          start: hexCoordinate,
++          end: hexCoordinate,
++          size: hexCoordinate.optional(),
++          permissions: z.string().optional(),
++        })
++        .passthrough(),
++    ),
++  })
++  .passthrough()
++  .superRefine(surveySegmentConsistency);
+ 
+ /**
+  * Translate a `search_strings` literal query into a candidate regex for upstream
+--- a/src/ida/IdaOperationRunner.ts
++++ b/src/ida/IdaOperationRunner.ts
+@@ -18,10 +18,12 @@
+   launchRegexMatchingLimitation,
+ } from "../process/RegexMatcher.js";
+ import {
++  AnalysisCapabilityUnavailableError,
+   AnalysisInputError,
+   AnalysisProtocolError,
+   cancelledBy,
+ } from "../domain/analysisErrorCore.js";
++import { projectBinaryOverview } from "../domain/native/nativeSegments.js";
+ import {
+   functionDossierSchema,
+   functionInstructionWindowSchema,
+@@ -43,6 +45,7 @@
+ import type { EvidenceLocation } from "../domain/evidence.js";
+ import {
+   idaAddressSchema,
++  idaCoordinate,
+   idaFunctionSchema,
+   idaLiteralSearchPattern,
+   idaStringsPageSchema,
+@@ -55,6 +58,7 @@
+   modernXrefsSchema,
+   nextOffset,
+   nextPageOffset,
++  surveyOverviewSchema,
+   surveySegmentsSchema,
+   type IdaDisassembly,
+   type IdaFunction,
+@@ -299,6 +303,40 @@
+     return segments.some(({ start, end }) => start <= value && value < end);
+   }
+ 
++  /**
++   * One minimal survey reply answers the whole-binary aggregate, so the overview
++   * needs no procedure or string paging. A server that does not advertise the
++   * survey reports the aggregate as unavailable, which leaves the composed
++   * overview to its inventory fallback instead of failing the caller's request.
++   */
++  private async binaryInventorySummary(document: string): Promise<JsonValue> {
++    if (this.options.surveyAvailable === false)
++      throw new AnalysisCapabilityUnavailableError(
++        "ida",
++        "read_binary_inventory_summary",
++        "The upstream server does not advertise survey_binary, so a binary inventory summary cannot be read.",
++      );
++    const survey = surveyOverviewSchema.parse(
++      await this.call("survey_binary", { detail_level: "minimal" }),
++    );
++    const imageBase = survey.metadata?.base_address;
++    return projectBinaryOverview({
++      document,
++      segments: survey.segments.map(({ name, start, end, permissions }) => ({
++        name,
++        start: idaCoordinate(start),
++        end: idaCoordinate(end),
++        readable: permissions === undefined ? null : permissions.includes("r"),
++        writable: permissions === undefined ? null : permissions.includes("w"),
++        executable:
++          permissions === undefined ? null : permissions.includes("x"),
++        ...(imageBase === undefined ? {} : { image_base: imageBase }),
++      })),
++      procedure_count: survey.statistics.total_functions,
++      string_count: survey.statistics.total_strings,
++    });
++  }
++
+   /** True only for modern callee reads on targets not proven x86-only; x86 reads never reach the graph code. */
+   private readsCallGraph(direction: "callers" | "callees"): boolean {
+     return (
+@@ -658,6 +696,11 @@
+         throw new AnalysisProtocolError("The admitted IDA program is unknown.");
+       return [this.options.admittedDocument];
+     }
++    if (operation === "read_binary_inventory_summary") {
++      if (this.options.admittedDocument === undefined)
++        throw new AnalysisProtocolError("The admitted IDA program is unknown.");
++      return this.binaryInventorySummary(this.options.admittedDocument);
++    }
+     if (operation === "resolve_containing_procedure") {
+       const queried = idaAddressSchema.parse(parameters.address);
+       this.locations.push({ kind: "address", address: queried });
+--- a/src/ida/IdaInput.ts
++++ b/src/ida/IdaInput.ts
+@@ -1,3 +1,4 @@
++import { z } from "zod";
+ import { toolContractEntry } from "../contracts/toolContracts.js";
+ import { AnalysisInputError } from "../domain/analysisErrorCore.js";
+ import { ownedJsonObjectSchema, type JsonValue } from "../domain/jsonValue.js";
+@@ -7,13 +8,19 @@
+ import { analysisInputErrorFromIssues } from "../domain/inputIssueProjection.js";
+ import { errorMessage } from "../kernel/errorMessage.js";
+ 
++/** Provider aggregates carry no catalog contract because they are not public tools. */
++const providerAggregateInput = z.strictObject({});
++
+ /** Apply the named public contract and IDA's explicit-address boundary before startup. */
+ export const parseIdaInput = (
+   operation: string,
+   parameters: Readonly<Record<string, JsonValue>>,
+ ) => {
+   const contract = toolContractEntry(operation)?.contract;
+-  const parsed = contract?.inputSchema.safeParse(parameters);
++  const parsed =
++    contract === undefined && operation === "read_binary_inventory_summary"
++      ? providerAggregateInput.safeParse(parameters)
++      : contract?.inputSchema.safeParse(parameters);
+   if (parsed?.success !== true)
+     return err(
+       analysisInputErrorFromIssues(
+--- a/src/composition/capabilityDeclarations.ts
++++ b/src/composition/capabilityDeclarations.ts
+@@ -85,8 +85,8 @@
+   HOPPER_PROVIDER_IDENTITY,
+ } from "../hopper/HopperProviderMetadata.js";
+ import {
+-  IDA_OPERATIONS,
+   IDA_PROVIDER_IDENTITY,
++  IDA_PUBLIC_OPERATIONS,
+ } from "../ida/IdaProviderMetadata.js";
+ import { IL2CPP_METADATA_PROVIDER_IDENTITY } from "../il2cpp/Il2CppMetadataProviderIdentity.js";
+ import { V8_INSPECTOR_PROVIDER_IDENTITY } from "../inspector/providerIdentity.js";
+@@ -374,7 +374,7 @@
+     providers: [providerBinding(HOPPER_PROVIDER_IDENTITY, HOPPER_OPERATIONS)],
+   },
+   ida: {
+-    providers: [providerBinding(IDA_PROVIDER_IDENTITY, IDA_OPERATIONS)],
++    providers: [providerBinding(IDA_PROVIDER_IDENTITY, IDA_PUBLIC_OPERATIONS)],
+   },
+   il2cppMetadata: {
+     providers: [
+--- a/tests/boundary/providers/ida/idaCapabilityInventory.test.ts
++++ b/tests/boundary/providers/ida/idaCapabilityInventory.test.ts
+@@ -4,7 +4,7 @@
+ import { buildCapabilityInventory } from "../../../../src/application/CapabilityInventory.js";
+ import { providerCapabilitySets } from "../../../../src/application/binary/BinarySessionStatus.js";
+ import { idaCapabilities } from "../../../../src/ida/IdaProviderCapabilities.js";
+-import { IDA_OPERATIONS } from "../../../../src/ida/IdaProviderMetadata.js";
++import { IDA_PUBLIC_OPERATIONS } from "../../../../src/ida/IdaProviderMetadata.js";
+ import { TOOL_CONTRACTS } from "../../../../src/contracts/toolContracts.js";
+ 
+ const enabledPolicy: Parameters<typeof buildCapabilityInventory>[1] = {
+@@ -19,7 +19,7 @@
+   TOOL_CONTRACTS.find((contract) => contract.name === name);
+ 
+ it("audits every IDA operation's network transport without adding it to the session base", () => {
+-  for (const name of IDA_OPERATIONS) {
++  for (const name of IDA_PUBLIC_OPERATIONS) {
+     expect(contractNamed(name)?.effects.accessesNetwork, name).toBe(true);
+     expect(contractNamed(name)?.sessionEffects.accessesNetwork, name).toBe(
+       false,

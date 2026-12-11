@@ -26,6 +26,11 @@ buildNpmPackage (finalAttrs: {
 
   nodejs = nodejs_24;
 
+  # IDA advertises read_binary_inventory_summary through the minimal
+  # survey_binary reply, so binary_overview costs one RPC instead of paging
+  # every procedure and string. Drop once upstream ships it.
+  patches = [ ./ida-binary-inventory-summary.patch ];
+
   nativeBuildInputs = [ makeWrapper ];
 
   # npmConfigHook runs `npm rebuild` after `npm ci --ignore-scripts`, which

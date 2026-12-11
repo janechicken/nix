@@ -1,0 +1,84 @@
+--- a/src/ida_pro_mcp/ida_mcp/api_core.py
++++ b/src/ida_pro_mcp/ida_mcp/api_core.py
+@@ -580,7 +580,32 @@
+ ) -> list[Page[Function]]:
+     """List functions with optional filtering and offset/count pagination."""
+     queries = normalize_dict_list(queries)
+-    all_functions = [get_function(addr) for addr in idautils.Functions()]
++
++    # Materializing every Function costs one get_function() per function in the
++    # database (name + bounds resolution), which is O(N) per RPC even when only
++    # one page is requested. Match-all queries are therefore answered straight
++    # from IDA's indexed function list (O(page)), and the full scan is deferred
++    # until a query actually carries a filter.
++    all_functions: list[Function] | None = None
++
++    def unfiltered_page(offset: int, count: int) -> Page[Function]:
++        """paginate() over idautils.Functions() without building the list."""
++        total = ida_funcs.get_func_qty()
++        # Same count semantics as paginate(): 0 means "all".
++        if count == 0:
++            count = total
++        next_offset = offset + count
++        if next_offset >= total:
++            next_offset = None
++        # list slicing semantics (negative/clamped bounds) shared with paginate()
++        start, stop, _ = slice(offset, offset + count).indices(total)
++        data: list[Function] = []
++        for i in range(start, stop):
++            fn = ida_funcs.getn_func(i)
++            if fn is not None:
++                data.append(get_function(fn.start_ea))
++        page: Page[Function] = {"data": data, "next_offset": next_offset}
++        return page
+ 
+     results = []
+     for query in queries:
+@@ -592,6 +617,13 @@
+         if filter_pattern in ("", "*"):
+             filter_pattern = ""
+ 
++        if not filter_pattern:
++            results.append(unfiltered_page(offset, count))
++            continue
++
++        if all_functions is None:
++            all_functions = [get_function(addr) for addr in idautils.Functions()]
++
+         filtered = pattern_filter(all_functions, filter_pattern, "name")
+         results.append(paginate(filtered, offset, count))
+ 
+@@ -890,6 +922,11 @@
+         return {"ok": False, "path": path or None, "error": str(e)}
+ 
+ 
++# Patterns that match every string: paginating them must not run
++# regex.search() over the whole string cache on every RPC call.
++_MATCH_ALL_PATTERNS = ("", "(?s).*", ".*", "[\\s\\S]*", "(?s).*?", ".*?")
++
++
+ @tool
+ @idasync
+ def find_regex(
+@@ -903,6 +940,21 @@
+     if limit > 500:
+         limit = 500
+ 
++    # Match-all patterns are answered by slicing the string cache directly:
++    # every cached string matches, so offset is a plain index. Clamp it the
++    # way the scanning loop below does (offset <= 0 skips nothing) while
++    # keeping the raw offset in the cursor, exactly like that loop.
++    if pattern in _MATCH_ALL_PATTERNS:
++        strings = _get_strings_cache()
++        start = max(0, offset)
++        page = strings[start : start + limit]
++        more = (start + limit) < len(strings)
++        return {
++            "n": len(page),
++            "matches": [{"addr": hex(ea), "string": text} for ea, text in page],
++            "cursor": {"next": offset + limit} if more else {"done": True},
++        }
++
+     matches = []
+     regex = re.compile(pattern, re.IGNORECASE)
+     strings = _get_strings_cache()
