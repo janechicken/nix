@@ -1037,18 +1037,27 @@ in
       "fw_devlink.sync_state=timeout"
       "pcie_aspm.policy=powersupersave"
       # A kernel oops must reach the ramoops console/record zones instead of
-      # leaving a wedged console: panic_on_oops dumps and stops the machine,
-      # panic=10 reboots 10 s later so the next boot can read /sys/fs/pstore/.
-      "panic_on_oops=1"
+      # leaving a wedged console. `oops=panic` is the parameter the kernel
+      # actually parses (there is no `panic_on_oops=` cmdline option: only the
+      # `panic_on_oops` sysctl and CONFIG_PANIC_ON_OOPS exist, so the old
+      # `panic_on_oops=1` here was silently ignored). An oops therefore dumps
+      # and panics, and `panic=10` reboots 10 s later so the next boot can read
+      # /sys/fs/pstore/.
+      "oops=panic"
       "panic=10"
     ];
 
     # NixOS emits `loglevel=$consoleLogLevel` in kernelParams (and
-    # kernel.printk) from this option; the default is 4. At 4 the benign
+    # kernel.printk) from this option; the default is 4. A message reaches a
+    # console when its level is `< consoleLogLevel`, so 7 admits KERN_INFO (6)
+    # as well: the suspend/resume breadcrumbs (`PM: suspend entry (s2idle)`,
+    # `PM: suspend of devices complete`) are KERN_INFO, and they are what makes
+    # the `console [ramoops-1]` zone useful after a crash-triggered reboot.
+    # 3 kept KERN_ERR and above only, which suppressed exactly those lines
+    # (KERN_DEBUG (7) stays off the console). The cost is that the benign
     # boot-time `qcom-apm ... 1001021` timeout (KERN_WARNING) is printed on
-    # /dev/tty1 right over the console. 3 keeps KERN_ERR and above on the
-    # console while every message is still recorded in dmesg/journalctl.
-    consoleLogLevel = 3;
+    # /dev/tty1 over the console; every message is in dmesg/journalctl anyway.
+    consoleLogLevel = 7;
 
     # Ensure qrtr-mhi loads before ath12k_wifi7 so WCN7850 WiFi 7 initializes reliably
     kernelModules = [

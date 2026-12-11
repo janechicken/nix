@@ -22,7 +22,7 @@
  *   total        = 0xc0000, i.e. 768 KiB of the 2 MiB reservation.
  *
  * PSTORE_RAM + PSTORE_CONSOLE + PSTORE_PMSG are built in by
- * pkgs/linux-mahua/default.nix; `panic_on_oops=1 panic=10` in
+ * pkgs/linux-mahua/default.nix; `oops=panic panic=10` in
  * hosts/yogabook/configuration.nix turns an oops into a dump + reboot
  * instead of a hung console.
  */

@@ -175,18 +175,25 @@ property to `GPIO_ACTIVE_HIGH` (do not invert `mahua-camera-shutter`).
   (`2mp4yj3hhpc5r8vj41xx75pxd97b1byz`; GRUB staged
   `9lqjmj3m61cjy9n0cj7y39l2z9wycykj-mahua-lenovo-yoga-slim7-14q8y11.dtb` with
   the `ramoops@94000000` node). The running kernel is still the old one, so the
-  reservation and `panic_on_oops` only take effect after a reboot.
+  reservation only takes effect after a reboot.
   `hosts/yogabook/dt/ramoops-overlay.dts` reserves 2 MiB `no-map` at
   `0x94000000` (inside the verified free `93f00000-a8efffff : System RAM`
   window, clear of every base-DTB reserved-memory cell) with
   `record`/`console`/`pmsg` zones of 256 KiB each, applied by a
   `mahua-ramoops` entry in `hardware.deviceTree.overlays`;
   `pkgs/linux-mahua` builds `PSTORE_RAM` + `PSTORE_CONSOLE` + `PSTORE_PMSG`, and
-  `boot.kernelParams` carries `panic_on_oops=1 panic=10` so an oops dumps and
-  reboots instead of hanging. Pre-reset `dmesg` / `pm_debug_messages` then
-  survive into `/sys/fs/pstore/`. Verify after the switch + reboot with
-  `ls -l /sys/fs/pstore/` (expect `dmesg-ramoops-0` / `console-ramoops-0` after
-  the *next* reset) and `dmesg | grep -i ramoops`.
+  `boot.kernelParams` carries `oops=panic panic=10` so an oops dumps and
+  reboots instead of hanging (`oops=panic` is the real kernel parameter; the
+  previous `panic_on_oops=1` was not a cmdline option and was ignored).
+  `boot.consoleLogLevel = 7` so KERN_INFO suspend breadcrumbs reach
+  `console [ramoops-1]` (`3` suppressed them: a level is printed only when it
+  is `< consoleLogLevel`). Pre-reset `dmesg` / `pm_debug_messages` then
+  survive into `/sys/fs/pstore/`.
+  Verify with a plain `reboot` first — no crash needed — to confirm
+  `console-ramoops-0` appears in `/sys/fs/pstore/` after the reset, i.e. that
+  the `0x94000000` window really survives the UEFI firmware
+  (`ls -l /sys/fs/pstore/`, `dmesg | grep -i ramoops`). Only then exercise an
+  oops for `dmesg-ramoops-0`.
 - **`s2idle` soak / faults:** investigate overnight `s2idle` stability
   (Dec 2 08:54 hard freeze 4 min after an 18 h `s2idle` resume & 35 s after
   launching `cue`) and the recurring `arm-smmu 15000000.iommu`
