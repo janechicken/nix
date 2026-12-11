@@ -1,0 +1,17 @@
+{
+  "version": "0.73.7",
+  "sources": {
+    "x86_64-linux": {
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.7/cua-driver-rs-0.73.7-linux-x86_64.tar.gz",
+      "hash": "sha256-nCMKzu8aJzFcYx/5PyLfq/dLosBjpk32MGvw0DfTXDQ="
+    },
+    "aarch64-linux": {
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.7/cua-driver-rs-0.73.7-linux-arm64.tar.gz",
+      "hash": "sha256-afl78EF+BYJ4eSiJLNrgzu2gmL8t0St3mSwEvxLpPJs="
+    }
+  },
+  "skills": {
+    "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.7/cua-driver-rs-v0.73.7-skills.tar.gz",
+    "hash": "sha256-bC0u9Ss+Eg3serGbF2nkDtHi2yiw3l9dXYrOZi0uuhU="
+  }
+}

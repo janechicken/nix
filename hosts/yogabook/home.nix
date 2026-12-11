@@ -30,6 +30,7 @@
     ../../modules/obsidian.nix
     ../../modules/renix.nix
     ../../modules/rea.nix
+    ../../modules/cua-driver.nix
     ../../secrets/home-secrets.nix
   ];
 
