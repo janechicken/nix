@@ -1,0 +1,497 @@
+--- a/src/ida/IdaWorkspace.ts
++++ b/src/ida/IdaWorkspace.ts
+@@ -7,15 +7,28 @@
+ import fs, { type BigIntStats } from "node:fs";
+ 
+ import { HOST_PLATFORM } from "../platform/HostPlatform.js";
+-import { lstat, open, realpath, stat, type FileHandle } from "node:fs/promises";
+-import { tmpdir } from "node:os";
++import {
++  copyFile,
++  lstat,
++  mkdir,
++  open,
++  realpath,
++  rename,
++  rm,
++  stat,
++  type FileHandle,
++} from "node:fs/promises";
++import { homedir, tmpdir } from "node:os";
+ import { basename, isAbsolute, join, normalize } from "node:path";
+ import {
+   absoluteCallerPath,
+   isQualifiedCallerPath,
+ } from "../filesystem/callerPath.js";
+ import { isPathWithinRoot } from "../domain/localPath.js";
+-import type { BinaryTarget } from "../domain/binaryTargetTypes.js";
++import type {
++  BinaryTarget,
++  UniversalMachOSlice,
++} from "../domain/binaryTargetTypes.js";
+ import { AnalysisProtocolError } from "../domain/analysisErrorCore.js";
+ import { ConfigurationError } from "../domain/configurationErrors.js";
+ import { AnalysisError } from "../domain/analysisErrorBase.js";
+@@ -53,6 +66,37 @@
+ 
+ const COPY_BUFFER_BYTES = 64 * 1024;
+ 
++/** Packed IDA database extensions, preferred in this order. */
++const IDA_DATABASE_EXTENSIONS = [".i64", ".idb"] as const;
++
++const isIdaDatabasePath = (path: string): boolean =>
++  IDA_DATABASE_EXTENSIONS.some((extension) => path.endsWith(extension));
++
++/**
++ * Persistent directory holding packed IDA databases keyed by the admitted
++ * input SHA-256. `REA_IDA_IDB_CACHE_DIR` overrides it; an empty value or "0"
++ * disables the cache entirely.
++ */
++export const idaIdbCacheDir = (): string | undefined => {
++  const configured = process.env.REA_IDA_IDB_CACHE_DIR;
++  if (configured === "" || configured === "0") return undefined;
++  return (
++    configured ??
++    join(
++      process.env.XDG_CACHE_HOME || join(homedir(), ".cache"),
++      "rea",
++      "ida-idb",
++    )
++  );
++};
++
++/** Select how copyInput treats the persistent packed-database cache. */
++export interface IdaCopyInputOptions {
++  readonly signal?: AbortSignal;
++  /** Reuse and publish the packed database keyed by the admitted input digest. */
++  readonly enableIdbCache?: boolean;
++}
++
+ const isRegularInputFile = (observed: BigIntStats): boolean =>
+   observed.isFile() && !observed.isSymbolicLink();
+ 
+@@ -65,10 +109,11 @@
+   readonly sessionId = `rea-${randomUUID()}`;
+   #inputSha256: string | undefined;
+   #inputStat: FileStatStamp | undefined;
++  #usedCachedIdb = false;
+   readonly #files = new ArtifactResourceScope();
+   private constructor(
+     private readonly runtime: PrivateRuntimeRoot,
+-    readonly inputPath: string,
++    public inputPath: string,
+     private readonly target: BinaryTarget,
+   ) {}
+ 
+@@ -89,6 +134,11 @@
+     return this.#inputSha256;
+   }
+ 
++  /** True when copyInput reused a cached packed database as the private input. */
++  get usedCachedIdb(): boolean {
++    return this.#usedCachedIdb;
++  }
++
+   /** Allocate a protected workspace so its owner can retain it before input preparation. */
+   static async allocate(
+     target: BinaryTarget,
+@@ -127,29 +177,133 @@
+    * cleanup. Universal Mach-O containers are thinned to the selected slice so
+    * the upstream engine analyzes the architecture admission reported; the
+    * whole-source digest still anchors the copy against admission-time changes.
++   * With the cache enabled, the admitted digest selects a previously packed
++   * database before any copy is made, so a reopened target skips auto-analysis.
+    */
+-  copyInput(signal?: AbortSignal): Promise<void> {
++  copyInput(options: IdaCopyInputOptions | AbortSignal = {}): Promise<void> {
++    const { signal, enableIdbCache } =
++      options instanceof AbortSignal
++        ? { signal: options, enableIdbCache: false }
++        : options;
+     return this.#files.run(async () => {
+       assertArtifactReadActive(signal);
+-      const source = await open(this.target.path, "r");
+-      await withArtifactFileHandle(
+-        this.target.path,
+-        source,
+-        this.#files,
+-        signal,
+-        async (source) => {
++      if (enableIdbCache === true && this.target.kind !== "database") {
++        const inputSha256 = await this.#digestInput(signal);
++        if (await this.#adoptCachedIdb(inputSha256, signal)) return;
++      }
++      await this.#copyRawInput(signal);
++    });
++  }
++
++  /**
++   * Admit the selected bytes and derive the slice digest without writing.
++   * The whole-source digest still has to match admission, so a target that
++   * changed since admission is rejected before any cache entry is trusted.
++   */
++  async #digestInput(signal?: AbortSignal): Promise<string> {
++    const source = await open(this.target.path, "r");
++    return withArtifactFileHandle(
++      this.target.path,
++      source,
++      this.#files,
++      signal,
++      async (source) => {
++        const slice = this.#universalSlice();
++        const sourceHash = createHash("sha256");
++        const inputHash = createHash("sha256");
++        const chunk = Buffer.allocUnsafe(COPY_BUFFER_BYTES);
++        let position = 0;
++        for (;;) {
+           assertArtifactReadActive(signal);
+-          const input = await open(this.inputPath, "wx");
+-          await withArtifactFileHandle(
+-            this.inputPath,
+-            input,
+-            this.#files,
+-            signal,
+-            (input) => this.#copyBytes(source, input, signal),
++          const observed = await source.read(chunk, 0, chunk.length, position);
++          if (observed.bytesRead === 0) break;
++          assertArtifactReadActive(signal);
++          const bytes = chunk.subarray(0, observed.bytesRead);
++          sourceHash.update(bytes);
++          const start =
++            slice === undefined ? position : Math.max(position, slice.offset);
++          const end =
++            slice === undefined
++              ? position + bytes.length
++              : Math.min(position + bytes.length, slice.offset + slice.size);
++          if (end > start)
++            inputHash.update(bytes.subarray(start - position, end - position));
++          position += observed.bytesRead;
++        }
++        if (sourceHash.digest("hex") !== this.target.sha256)
++          throw new AnalysisProtocolError(
++            "IDA target changed between admission and the private input copy; reopen the target.",
+           );
+-        },
+-      );
+-    });
++        return inputHash.digest("hex");
++      },
++    );
++  }
++
++  /** The selected architecture slice of a universal Mach-O, when present. */
++  #universalSlice(): UniversalMachOSlice | undefined {
++    return this.target.format === "mach-o-universal"
++      ? this.target.universalSlice
++      : undefined;
++  }
++
++  /**
++   * Copy a cached packed database into this workspace as the private input.
++   * A copy failure falls back to the raw binary, so a missing, unreadable or
++   * non-regular cache entry can only cost the analysis time it saves.
++   */
++  async #adoptCachedIdb(
++    inputSha256: string,
++    signal: AbortSignal | undefined,
++  ): Promise<boolean> {
++    const cacheDir = idaIdbCacheDir();
++    if (cacheDir === undefined) return false;
++    for (const extension of IDA_DATABASE_EXTENSIONS) {
++      const cached = join(cacheDir, `${inputSha256}${extension}`);
++      const observed = await lstat(cached).catch(() => undefined);
++      if (observed?.isFile() !== true) continue;
++      const destination = `${this.inputPath}${extension}`;
++      try {
++        assertArtifactReadActive(signal);
++        await copyFile(cached, destination);
++        assertArtifactReadActive(signal);
++        const copied = await lstat(destination, { bigint: true });
++        if (!isRegularInputFile(copied) || copied.size === 0n) {
++          await rm(destination, { force: true }).catch(() => undefined);
++          continue;
++        }
++        this.inputPath = destination;
++        this.#inputSha256 = inputSha256;
++        this.#inputStat = fileStatStamp(copied);
++        this.#usedCachedIdb = true;
++        return true;
++      } catch (cause: unknown) {
++        await rm(destination, { force: true }).catch(() => undefined);
++        if (cause instanceof AnalysisError) throw cause;
++      }
++    }
++    return false;
++  }
++
++  /** Copy the admitted bytes into the raw private input path. */
++  async #copyRawInput(signal: AbortSignal | undefined): Promise<void> {
++    const source = await open(this.target.path, "r");
++    await withArtifactFileHandle(
++      this.target.path,
++      source,
++      this.#files,
++      signal,
++      async (source) => {
++        assertArtifactReadActive(signal);
++        const input = await open(this.inputPath, "wx");
++        await withArtifactFileHandle(
++          this.inputPath,
++          input,
++          this.#files,
++          signal,
++          (input) => this.#copyBytes(source, input, signal),
++        );
++      },
++    );
+   }
+ 
+   async #copyBytes(
+@@ -157,10 +311,7 @@
+     input: FileHandle,
+     signal: AbortSignal | undefined,
+   ): Promise<void> {
+-    const slice =
+-      this.target.format === "mach-o-universal"
+-        ? this.target.universalSlice
+-        : undefined;
++    const slice = this.#universalSlice();
+     const sourceHash = createHash("sha256");
+     const inputHash = createHash("sha256");
+     const chunk = Buffer.allocUnsafe(COPY_BUFFER_BYTES);
+@@ -246,6 +397,61 @@
+     return true;
+   }
+ 
++  /**
++   * Publish the packed database IDA produced for this session under the
++   * admitted input digest, so reopening the same bytes reuses its analysis.
++   * Best effort: cache failures never fail the analysis and only return false.
++   */
++  async saveCachedIdb(savedPath?: string): Promise<boolean> {
++    if (
++      this.target.kind === "database" ||
++      this.#usedCachedIdb ||
++      this.#inputSha256 === undefined
++    )
++      return false;
++    const cacheDir = idaIdbCacheDir();
++    if (cacheDir === undefined) return false;
++    const produced = await this.#packedDatabasePath(savedPath);
++    if (produced === undefined) return false;
++    const extension = produced.endsWith(".i64") ? ".i64" : ".idb";
++    const destination = join(cacheDir, `${this.#inputSha256}${extension}`);
++    const staging = `${destination}.tmp-${randomUUID()}`;
++    try {
++      await mkdir(cacheDir, { recursive: true });
++      await copyFile(produced, staging);
++      // A rename keeps readers from observing a partially copied database.
++      await rename(staging, destination);
++      return true;
++    } catch {
++      await rm(staging, { force: true }).catch(() => undefined);
++      return false;
++    }
++  }
++
++  /** The non-empty packed database this session wrote into its workspace. */
++  async #packedDatabasePath(savedPath?: string): Promise<string | undefined> {
++    const preferred = `${this.inputPath}.i64`;
++    const fallback = `${this.inputPath}.idb`;
++    const candidates =
++      savedPath !== undefined &&
++      this.containsPath(savedPath) &&
++      isIdaDatabasePath(savedPath)
++        ? [savedPath, preferred, fallback]
++        : [preferred, fallback];
++    for (const candidate of candidates) {
++      const observed = await lstat(candidate, { bigint: true }).catch(
++        () => undefined,
++      );
++      if (
++        observed !== undefined &&
++        isRegularInputFile(observed) &&
++        observed.size > 0n
++      )
++        return candidate;
++    }
++    return undefined;
++  }
++
+   /** Delete only this object's privately allocated directory after worker cleanup. */
+   async remove(): Promise<void> {
+     await this.#files.close();
+--- a/src/ida/IdaSessionClient.ts
++++ b/src/ida/IdaSessionClient.ts
+@@ -105,6 +105,11 @@
+ ];
+ const operationSet: ReadonlySet<string> = new Set(IDA_OPERATIONS);
+ 
++/** A successful `idb_save` reply names the packed database it wrote. */
++const idbSaveReceiptSchema = z
++  .object({ ok: z.literal(true), path: z.unknown().optional() })
++  .passthrough();
++
+ const isIdaOperation = (operation: string): operation is IdaOperation =>
+   operationSet.has(operation);
+ interface IdaOperationFailureContext {
+@@ -325,6 +330,10 @@
+   #blockingSessions: readonly UpstreamSession[] | undefined;
+   #callGraphAdvertised = false;
+   #surveyAdvertised = false;
++  /** The modern supervisor advertises an explicit packed-database save. */
++  #idbSaveAdvertised = false;
++  /** The packed database for this target is already published to the cache. */
++  #idbCached = false;
+   #initialIdentity: string | undefined;
+   #metadata: JsonValue = null;
+   #lifecycle: JsonValue[] = [];
+@@ -721,6 +730,9 @@
+       protocol === "hexrays" || tools.has("callgraph");
+     this.#surveyAdvertised =
+       protocol === "hexrays" || tools.has("survey_binary");
++    // Only the modern supervisor serves a packed database across sessions, so
++    // only it can reuse a cached one and publish the analysis it builds.
++    this.#idbSaveAdvertised = protocol === "modern" && tools.has("idb_save");
+     const expected = {
+       native: nativeTools,
+       modern: modernTools,
+@@ -760,7 +772,9 @@
+         this.target,
+         this.config.workspaceRoot,
+       );
+-      await this.#workspace.copyInput();
++      await this.#workspace.copyInput({
++        enableIdbCache: protocol === "modern",
++      });
+       const workspace = this.#workspace;
+       this.#openAttempted = true;
+       const session =
+@@ -791,6 +805,27 @@
+           "owned_worker_binding",
+         );
+       this.#database = session;
++      // Publish the finished analysis before any caller can interrupt it: an
++      // abrupt worker exit then still leaves the packed database cached.
++      if (
++        protocol === "modern" &&
++        this.target.kind !== "database" &&
++        !workspace.usedCachedIdb &&
++        this.#idbSaveAdvertised
++      )
++        try {
++          const receipt = idbSaveReceiptSchema.safeParse(
++            await this.connection.call("idb_save", { database: session }),
++          );
++          if (receipt.success)
++            this.#idbCached = await workspace.saveCachedIdb(
++              typeof receipt.data.path === "string"
++                ? receipt.data.path
++                : undefined,
++            );
++        } catch {
++          // A rejected save only costs the next run its reuse of this analysis.
++        }
+     }
+     this.#ready = true;
+   }
+@@ -997,21 +1032,37 @@
+       const metadata = modernHealthSchema.parse(raw);
+       this.#metadata = raw;
+       onObserved?.(raw);
++      const workspace = this.#workspace;
+       // A database records the input it was created from and is rewritten by
+       // its worker, so the private copy is bound by the opened database path;
+       // copyInput already verified the bytes it admitted.
+-      if (
++      if (workspace.usedCachedIdb) {
++        // A cached database was packed from another workspace, so its recorded
++        // input path is not this session's. Bind it by the private database
++        // path and the admitted binary digest instead; a wrong or damaged
++        // cache entry then refuses rather than answering for other bytes.
++        if (
++          metadata.idb_path === null ||
++          !sameIdaHostPath(metadata.idb_path, workspace.inputPath) ||
++          metadata.input_sha256 == null ||
++          metadata.input_sha256.toLowerCase() !== workspace.inputSha256
++        )
++          throw new IdaIdentityRefusal(
++            "IDA reused a cached database that does not bind the admitted target.",
++            "Remove the cached packed database for this target, or reopen it so IDA rebuilds the analysis, then retry.",
++            "cached_idb_input",
++          );
++      } else if (
+         this.target.kind === "database"
+           ? metadata.idb_path === null ||
+-            !sameIdaHostPath(metadata.idb_path, this.#workspace.inputPath)
+-          : !sameIdaHostPath(metadata.input_path, this.#workspace.inputPath) ||
++            !sameIdaHostPath(metadata.idb_path, workspace.inputPath)
++          : !sameIdaHostPath(metadata.input_path, workspace.inputPath) ||
+             (this.#hexRaysOpenedBackend === "idat" &&
+               (metadata.idb_path === null ||
+-                !this.#workspace.containsPath(metadata.idb_path))) ||
++                !workspace.containsPath(metadata.idb_path))) ||
+             (metadata.input_sha256 != null &&
+-              metadata.input_sha256.toLowerCase() !==
+-                this.#workspace.inputSha256) ||
+-            !(await this.#workspace.verifyInputUnchanged())
++              metadata.input_sha256.toLowerCase() !== workspace.inputSha256) ||
++            !(await workspace.verifyInputUnchanged())
+       )
+         throw new IdaIdentityRefusal(
+           "IDA headless input identity changed after target admission.",
+@@ -1110,7 +1161,8 @@
+ 
+   /** Release the session; false when upstream rejected the release and only inventory can settle it. */
+   async #closeDatabase(database: string): Promise<boolean> {
+-    if (idaCompatibilityProfile(this.config).protocol === "hexrays") {
++    const protocol = idaCompatibilityProfile(this.config).protocol;
++    if (protocol === "hexrays") {
+       try {
+         this.#hexRaysCloseReceipt = hexRaysCloseSchema.parse(
+           await this.connection.call("close_database", {
+@@ -1125,9 +1177,17 @@
+         return false;
+       }
+     }
++    // A packed database that was never published is saved on close, so the
++    // analysis survives even when the earlier save failed or was unavailable.
++    const save =
++      protocol === "modern" &&
++      !this.#idbCached &&
++      this.target.kind !== "database" &&
++      this.#workspace?.usedCachedIdb !== true &&
++      this.#ready;
+     const response = await this.connection.call("idb_close", {
+       database,
+-      save: false,
++      save,
+     });
+     const closed = closeDatabaseSchema.safeParse(response);
+     if (!closed.success) {
+@@ -1137,12 +1197,12 @@
+     }
+     if (
+       closed.data.session_id !== database ||
+-      closed.data.saved === true ||
++      (closed.data.saved === true && !save) ||
+       closed.data.owned !== true ||
+       closed.data.backend !== "worker"
+     )
+       throw new AnalysisProtocolError(
+-        "IDA database close did not confirm the requested owned, unsaved session release.",
++        "IDA database close did not confirm the requested owned session release.",
+       );
+     return true;
+   }
+@@ -1228,6 +1288,10 @@
+         this.#openAttempted = false;
+       }
+       await this.connection.close();
++      // Close saved the packed database into the workspace; publish it before
++      // the workspace is released. Best effort, so cache failures stay quiet.
++      if (!this.#idbCached && this.#ready)
++        await this.#workspace?.saveCachedIdb();
+       await this.#workspace?.remove();
+       this.#closed = true;
+       return ok(null);

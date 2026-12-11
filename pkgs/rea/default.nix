@@ -29,7 +29,14 @@ buildNpmPackage (finalAttrs: {
   # IDA advertises read_binary_inventory_summary through the minimal
   # survey_binary reply, so binary_overview costs one RPC instead of paging
   # every procedure and string. Drop once upstream ships it.
-  patches = [ ./ida-binary-inventory-summary.patch ];
+  #
+  # ida-idb-cache: reuse a SHA-256-keyed packed database so reopening a binary
+  # skips IDA auto-analysis, and publish each finished analysis best-effort.
+  # Drop once upstream ships a persistent database cache.
+  patches = [
+    ./ida-binary-inventory-summary.patch
+    ./ida-idb-cache.patch
+  ];
 
   nativeBuildInputs = [ makeWrapper ];
 
