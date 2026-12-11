@@ -187,8 +187,12 @@ property to `GPIO_ACTIVE_HIGH` (do not invert `mahua-camera-shutter`).
   previous `panic_on_oops=1` was not a cmdline option and was ignored).
   `boot.consoleLogLevel = 7` so KERN_INFO suspend breadcrumbs reach
   `console [ramoops-1]` (`3` suppressed them: a level is printed only when it
-  is `< consoleLogLevel`). Pre-reset `dmesg` / `pm_debug_messages` then
-  survive into `/sys/fs/pstore/`.
+  is `< consoleLogLevel`), and the same `boot.kernelParams` list carries
+  `no_console_suspend` so `printk: Suspending console(s)` cannot mute
+  `console [ramoops-1]` across the whole s2idle suspend/resume window in which
+  the resets happen. Together the three (`oops=panic panic=10`,
+  `consoleLogLevel = 7`, `no_console_suspend`) make pre-reset `dmesg` /
+  `pm_debug_messages` survive into `/sys/fs/pstore/`.
   Verify with a plain `reboot` first — no crash needed — to confirm
   `console-ramoops-0` appears in `/sys/fs/pstore/` after the reset, i.e. that
   the `0x94000000` window really survives the UEFI firmware

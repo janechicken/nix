@@ -1045,6 +1045,11 @@ in
       # /sys/fs/pstore/.
       "oops=panic"
       "panic=10"
+      # Without this, `printk: Suspending console(s)` mutes every console for
+      # the whole s2idle suspend/resume window -- the same window in which the
+      # xHCI/SMMU/RPMH resets happen -- so `console [ramoops-1]` records
+      # nothing for it and the crash is unreconstructable after the warm reset.
+      "no_console_suspend"
     ];
 
     # NixOS emits `loglevel=$consoleLogLevel` in kernelParams (and
