@@ -1,5 +1,6 @@
 [
   ./cua-driver.nix
+  ./discord.nix
   ./ida-pro.nix
   ./joyshockmapper.nix
   ./mahua-kernel.nix
