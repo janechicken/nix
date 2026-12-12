@@ -34,7 +34,10 @@
     pulse.enable = true;
     alsa.enable = true;
     alsa.support32Bit = pkgs.stdenv.hostPlatform.isx86_64;
-    jack.enable = true;
+    # `jack.enable` is deprecated: it puts PipeWire's libjack on the global
+    # `LD_LIBRARY_PATH`. The JACK clients that need it (REAPER, qjackctl) get it
+    # explicitly in modules/reaper.nix, and `pw-jack` is on PATH for anything
+    # else (e.g. the `lsp-plugins-*-jack` standalone binaries).
   };
 
   # Keep Bluetooth headphones permanently on A2DP: dropping the HSP/HFP roles

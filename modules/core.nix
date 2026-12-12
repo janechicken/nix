@@ -138,7 +138,7 @@ in
       tmux
       pandoc
       python3Packages.weasyprint
-      inputs.nixwrap.packages.${pkgs.system}.wrap
+      inputs.nixwrap.packages.${pkgs.stdenv.hostPlatform.system}.wrap
       wine-wrapped
       pkgs.winetricks
     ]

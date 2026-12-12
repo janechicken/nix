@@ -36,7 +36,7 @@
     pkgs.copyq
     pkgs.easyeffects
     pkgs.pavucontrol
-    inputs.nix-alien.packages.${pkgs.system}.nix-alien
+    inputs.nix-alien.packages.${pkgs.stdenv.hostPlatform.system}.nix-alien
     pkgs.yt-dlp-light
     pkgs.xbacklight
   ];
@@ -97,11 +97,15 @@
     };
     gtk3.extraConfig.gtk-application-prefer-dark-theme = 1;
     gtk4.extraConfig.gtk-application-prefer-dark-theme = 1;
+    # GTK4 no longer inherits `gtk.theme` (home-manager >= 26.05): applying a
+    # GTK3 theme to GTK4 is an unsupported workaround, and "Adwaita" is GTK4's
+    # own default anyway.
+    gtk4.theme = null;
   };
 
   qt = {
     enable = true;
-    platformTheme.name = "gtk";
+    platformTheme.name = "gtk3";
     style.name = "adwaita-dark";
   };
 

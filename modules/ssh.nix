@@ -18,7 +18,7 @@
     # home-manager's own defaults add a `Host *` block with unrelated agent and
     # known-hosts tweaks; only the identity order is wanted here.
     enableDefaultConfig = false;
-    matchBlocks."*".identityFile = [
+    settings."*".IdentityFile = [
       "~/.ssh/id_ed25519"
       "~/.ssh/id_rsa"
     ];
