@@ -21,6 +21,7 @@
   libGL,
   libdrm,
   libgbm,
+  libnotify,
   libpulseaudio,
   libsecret,
   libx11,
@@ -200,12 +201,15 @@ stdenv.mkDerivation (finalAttrs: {
   # and no musl libc is in the closure by design.
   autoPatchelfIgnoreMissingDeps = [ "libc.musl-*" ];
 
-  # Chromium dlopens these at run time (GL/EGL, DRM, PulseAudio, libpci), so
-  # `autoPatchelfHook` cannot discover them from `DT_NEEDED`. Prepend their
-  # directories the way nixpkgs' own `electron` packaging does.
+  # Chromium dlopens these at run time (GL/EGL, DRM, PulseAudio, libpci), and
+  # Electron's Linux notification backend dlopens `libnotify.so.4`
+  # (`libnotify_notification.cc`), so `autoPatchelfHook` cannot discover them
+  # from `DT_NEEDED`. Prepend their directories the way nixpkgs' own `electron`
+  # packaging does.
   runtimeDependencies = [
     libGL
     libdrm
+    libnotify
     libpulseaudio
     libsecret
     libxshmfence
