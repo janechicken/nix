@@ -23,7 +23,7 @@
     # Pulled at first start by `voxtype-model-loader.service`
     # (`voxtype setup --download --model ...`) into
     # `$XDG_DATA_HOME/voxtype/models/`.
-    loadModels = [ "parakeet-unified-en-0.6b" ];
+    loadModels = [ "parakeet-tdt-0.6b-v2-int8" ];
 
     settings = {
       engine = "parakeet";
@@ -38,7 +38,8 @@
       };
 
       parakeet = {
-        model = "parakeet-unified-en-0.6b";
+        model = "parakeet-tdt-0.6b-v2-int8";
+        model_type = "tdt";
       };
 
       vad = {
