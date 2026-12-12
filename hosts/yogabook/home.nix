@@ -72,12 +72,6 @@
     openssh
   ];
 
-  # modules/git.nix signs every commit by default, but this host has no GPG key
-  # provisioned (sops.secrets."gpg_key" is still commented out in
-  # secrets/sops-nix.nix), so every `git commit` would fail. jane-pc has the key
-  # and keeps signing on.
-  programs.git.signing.signByDefault = lib.mkForce false;
-
   # EasyEffects follows the output device that is actually connected, instead of
   # being pinned to the built-in speaker (b5542ea). The pin existed because
   # `StreamOutputs.useDefaultOutputDevice = true` makes
