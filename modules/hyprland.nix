@@ -43,6 +43,13 @@
   # Polkit for GUI privilege elevation (paired with hyprpolkitagent in HM).
   security.polkit.enable = true;
 
+  # Accessibility bus for `cua-driver` (modules/cua-driver.nix): this registers
+  # the D-Bus activatable `org.a11y.Bus` service plus its `at-spi-dbus-bus.service`
+  # user unit (`at-spi-bus-launcher`), which is what GTK/Qt/Electron apps talk to
+  # for their accessibility trees. Without it the module instead exports
+  # `NO_AT_BRIDGE=1` and `GTK_A11Y=none`, so no tree exists to read over D-Bus.
+  services.gnome.at-spi2-core.enable = true;
+
   # Prefer native Wayland backends for Electron/Chromium, GTK, Qt, SDL, and Firefox/LibreWolf.
   environment.sessionVariables = {
     NIXOS_OZONE_WL = "1";
