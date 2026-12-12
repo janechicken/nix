@@ -28,6 +28,7 @@
     pkgs.lxappearance
     pkgs.keepassxc
     pkgs.nemo
+    pkgs.remmina
     pkgs.playerctl
     pkgs.mpv-unwrapped
     pkgs.feh
