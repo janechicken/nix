@@ -2331,6 +2331,11 @@ let
       -- Voice dictation (Parakeet via voxtype): hold SUPER+D to record,
       -- release either D or Super to stop and transcribe. Guarded by a local
       -- boolean so Super_L/Super_R releases never spawn anything when idle.
+      -- The release binds need `ignore_mods = true`: lifting Super before D
+      -- clears the modifier mask before D's release arrives, so a bind that
+      -- required SUPER (or any exact modmask) would be missed and voxtype
+      -- would keep recording until pressed again. `non_consuming` keeps the
+      -- released key reaching the focused window.
       local voxtype_active = false
       local function voxtype_stop()
         if voxtype_active then
@@ -2344,9 +2349,9 @@ let
           hl.dispatch(hl.dsp.exec_cmd("${lib.getExe config.services.voxtype.package} record start"))
         end
       end, { description = "voice dictation (hold)" })
-      hl.bind(mainMod .. " + D", voxtype_stop, { release = true, description = "voice dictation (release)" })
-      hl.bind("Super_L", voxtype_stop, { release = true, non_consuming = true, description = "voice dictation (release Super_L)" })
-      hl.bind("Super_R", voxtype_stop, { release = true, non_consuming = true, description = "voice dictation (release Super_R)" })
+      hl.bind("D", voxtype_stop, { release = true, ignore_mods = true, non_consuming = true, description = "voice dictation (release D)" })
+      hl.bind("Super_L", voxtype_stop, { release = true, ignore_mods = true, non_consuming = true, description = "voice dictation (release Super_L)" })
+      hl.bind("Super_R", voxtype_stop, { release = true, ignore_mods = true, non_consuming = true, description = "voice dictation (release Super_R)" })
     ''}
 
     -- cue overlay control (global, no mainMod): CTRL+Return asks the overlay
