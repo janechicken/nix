@@ -2328,12 +2328,25 @@ let
     hl.bind("SHIFT + Print", hl.dsp.exec_cmd("${screenshotScript}/bin/hypr-screenshot monitor-edit"), { description = "screenshot monitor in satty" })
 
     ${lib.optionalString config.services.voxtype.enable ''
-      -- Voice dictation (Parakeet via voxtype): SUPER+D toggles recording.
-      hl.bind(
-        mainMod .. " + D",
-        hl.dsp.exec_cmd("${lib.getExe config.services.voxtype.package} record toggle"),
-        { description = "toggle voice dictation" }
-      )
+      -- Voice dictation (Parakeet via voxtype): hold SUPER+D to record,
+      -- release either D or Super to stop and transcribe. Guarded by a local
+      -- boolean so Super_L/Super_R releases never spawn anything when idle.
+      local voxtype_active = false
+      local function voxtype_stop()
+        if voxtype_active then
+          voxtype_active = false
+          hl.dispatch(hl.dsp.exec_cmd("${lib.getExe config.services.voxtype.package} record stop"))
+        end
+      end
+      hl.bind(mainMod .. " + D", function()
+        if not voxtype_active then
+          voxtype_active = true
+          hl.dispatch(hl.dsp.exec_cmd("${lib.getExe config.services.voxtype.package} record start"))
+        end
+      end, { description = "voice dictation (hold)" })
+      hl.bind(mainMod .. " + D", voxtype_stop, { release = true, description = "voice dictation (release)" })
+      hl.bind("Super_L", voxtype_stop, { release = true, non_consuming = true, description = "voice dictation (release Super_L)" })
+      hl.bind("Super_R", voxtype_stop, { release = true, non_consuming = true, description = "voice dictation (release Super_R)" })
     ''}
 
     -- cue overlay control (global, no mainMod): CTRL+Return asks the overlay

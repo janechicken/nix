@@ -32,6 +32,7 @@
     ../../modules/renix.nix
     ../../modules/rea.nix
     ../../modules/cua-driver.nix
+    ../../modules/voxtype.nix
     ../../secrets/home-secrets.nix
   ];
   # Home Manager needs a bit of information about you and the paths it should

@@ -74,6 +74,7 @@ All proprietary Lenovo 83QR blobs are **tracked in this repo** under `hosts/yoga
 - **Indent**: 2 spaces
 - **User path**: Use `config.users.users.jane.home` (NixOS) / `config.home.homeDirectory` (Home Manager), never `/home/jane`
 - **Package lists**: `environment.systemPackages = with pkgs; [ ... ];`
+- **Host parity**: Apply all desktop changes to **both** hosts (`jane-pc` and `yogabook`) by default unless the user specifies one host or there is a technical reason the change is machine-specific.
 
 ## Don'ts
 

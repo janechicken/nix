@@ -1,9 +1,10 @@
 # Voxtype voice-to-text dictation (Parakeet, ONNX build).
 #
 # Recording is driven by the compositor, not by evdev: `hotkey.enabled = false`
-# and `modules/hyprland-home.nix` binds SUPER+D to `voxtype record toggle`. That
-# keeps the user out of the `input` group, which would otherwise let every
-# program on the machine read every keystroke.
+# and `modules/hyprland-home.nix` does push-to-talk with SUPER+D, running
+# `voxtype record start` on press and `voxtype record stop` on release. Keeping
+# the bindings in Hyprland means the evdev hotkey path (and its `input` group
+# membership) is never used.
 #
 # `wayland.display` is deliberately left null. The user service is
 # `PartOf`/`After` `graphical-session.target` and
@@ -27,7 +28,8 @@
     settings = {
       engine = "parakeet";
 
-      # Required for `record toggle` to know whether it is starting or stopping.
+      # Written to `$XDG_RUNTIME_DIR/voxtype/state` for `voxtype status`
+      # (Waybar/tray); push-to-talk itself only uses record start/stop.
       state_file = "auto";
 
       hotkey = {
@@ -49,6 +51,13 @@
 
       text = {
         filter_filler_words = true;
+      };
+
+      # `voxtype-onnx` in nixpkgs ships no GTK4/Quickshell OSD assets, so the
+      # OSD supervisor logs a startup error and exits. The swaync notifications
+      # below (`output.notification`) still give recording feedback.
+      osd = {
+        enabled = false;
       };
 
       output = {
