@@ -1,10 +1,15 @@
 # Voxtype voice-to-text dictation (Parakeet, ONNX build).
 #
-# Recording is driven by the compositor, not by evdev: `hotkey.enabled = false`
-# and `modules/hyprland-home.nix` does push-to-talk with SUPER+D, running
-# `voxtype record start` on press and `voxtype record stop` on release. Keeping
-# the bindings in Hyprland means the evdev hotkey path (and its `input` group
-# membership) is never used.
+# Push-to-talk is handled natively by voxtype's own evdev hotkey watcher on
+# SUPER+D (`LEFTMETA + D`): `jane` is in the `input` group on both hosts, so
+# the daemon reads the raw keyboard device and tracks press/release itself.
+# That sidesteps the Hyprland `bind`/`bindr` modmask quirks, the fork/exec
+# latency of spawning `voxtype record start|stop` per keypress, and Lua-side
+# recording state drifting out of sync with the daemon.
+#
+# `modules/hyprland-home.nix` still keeps a single no-op `SUPER + D` bind, but
+# only to swallow the keypress so it never leaks into the focused window.
+# voxtype sees the key straight off evdev either way.
 #
 # `wayland.display` is deliberately left null. The user service is
 # `PartOf`/`After` `graphical-session.target` and
@@ -29,12 +34,20 @@
       engine = "parakeet";
 
       # Written to `$XDG_RUNTIME_DIR/voxtype/state` for `voxtype status`
-      # (Waybar/tray); push-to-talk itself only uses record start/stop.
+      # (Waybar/tray); push-to-talk is the daemon's own evdev watcher.
       state_file = "auto";
 
       hotkey = {
-        # Driven by Hyprland SUPER+D compositor bind
-        enabled = false;
+        enabled = true;
+        # voxtype 1.1.1's `parse_key_name` is a hardcoded whitelist (lock,
+        # media and F13-F24 keys only): `key = "D"` fails to resolve and, since
+        # the Linux daemon does `create_listener(...)?`, it exits and
+        # `Restart=on-failure` loops forever. Letter keys have to be given as a
+        # prefixed kernel keycode instead — `EVTEST_32` is `KEY_D`, which the
+        # daemon logs as `Listening for KEY_D (with modifiers: {KEY_LEFTMETA})`.
+        key = "EVTEST_32";
+        modifiers = [ "LEFTMETA" ];
+        mode = "push_to_talk";
       };
 
       parakeet = {
