@@ -1,0 +1,60 @@
+diff --git a/src/ida_pro_mcp/ida_mcp/api_survey.py b/src/ida_pro_mcp/ida_mcp/api_survey.py
+--- a/src/ida_pro_mcp/ida_mcp/api_survey.py
++++ b/src/ida_pro_mcp/ida_mcp/api_survey.py
+@@ -9,6 +9,7 @@ from typing import Annotated, TypedDict
+ 
+ from .rpc import tool
+ from .sync import idasync, tool_timeout
++from . import api_core
+ from . import compat
+ from .api_core import _get_strings_cache
+ from .utils import get_image_size
+@@ -405,10 +406,48 @@ def survey_binary(
+     tool call when starting analysis. Do not call list_funcs, imports, or find_regex
+     separately for triage — this returns all of that. Use detail_level='minimal'
+     for binaries with >10k functions."""
++    import ida_funcs
++    import ida_strlist
+     import idautils
+ 
+     minimal = detail_level == "minimal"
+ 
++    if minimal:
++        # A minimal survey is used as a whole-binary inventory: counts plus the
++        # segment layout. Answer it from IDA's existing indexes instead of the
++        # two full-image scans the standard path performs:
++        #   * idautils.Functions() + _build_statistics() resolve every function
++        #     through Python (idc.get_name() + idaapi.get_func() per function);
++        #   * _get_strings_cache() re-scans the whole image for ASCII and UTF-16
++        #     strings and materializes every one of them, only for len() below.
++        # On packed binaries that second scan is fatal: a 15.7 MB high-entropy
++        # .byfron section alone keeps it running past the tool timeout.
++        # ida_funcs.get_func_qty() and ida_strlist.get_strlist_qty() answer the
++        # same counts from IDA's already-built indexes in O(1).
++        segments = _build_segments()
++        strings_cache = api_core._strings_cache
++        string_count = (
++            len(strings_cache)
++            if strings_cache is not None
++            else ida_strlist.get_strlist_qty()
++        )
++        # The named/library/unnamed split needs the per-function scan that is
++        # being skipped, so those stay 0. Keep the keys present as ints: the
++        # SurveyStatistics contract stays intact for strict callers.
++        return {
++            "metadata": _build_metadata(),
++            "statistics": {
++                "total_functions": ida_funcs.get_func_qty(),
++                "named_functions": 0,
++                "library_functions": 0,
++                "unnamed_functions": 0,
++                "total_strings": string_count,
++                "total_segments": len(segments),
++            },
++            "segments": segments,
++            "entrypoints": _build_entrypoints(),
++        }
++
+     # Collect all function addresses once, cap at _MAX_FUNC_ITER for large binaries.
+     all_func_eas = list(idautils.Functions())
+     truncated = len(all_func_eas) > _MAX_FUNC_ITER

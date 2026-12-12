@@ -44,7 +44,21 @@ python3.pkgs.buildPythonApplication {
   # just to skip `offset` matches. The patch answers match-all queries from
   # IDA's indexed function list / the string cache directly (O(page)) and only
   # falls back to the full scan when a filter/regex is actually present.
-  patches = [ ./paginate-fast-path.patch ];
+  #
+  # `survey_binary(detail_level="minimal")` is REA's whole-binary inventory call
+  # and only needs counts + the segment layout, yet it still ran both full-image
+  # scans of the standard path: `_get_strings_cache()` (ASCII+UTF-16 re-scan of
+  # the whole image, every string materialized in Python, only to be reduced to
+  # `len()`) and `list(idautils.Functions())` + `_build_statistics()` (one
+  # `idc.get_name()`/`idaapi.get_func()` per function). On an 18 MB Byfron-packed
+  # PE the 15.7 MB `.byfron` section alone pushed that past the tool timeout.
+  # The patch answers the minimal survey from IDA's existing indexes instead
+  # (`ida_funcs.get_func_qty()`, `ida_strlist.get_strlist_qty()`), leaving the
+  # `standard` path untouched.
+  patches = [
+    ./paginate-fast-path.patch
+    ./survey-minimal-fast-path.patch
+  ];
 
   # Every tool result is serialized and rejected when it exceeds
   # OUTPUT_LIMIT_MAX_CHARS (50 KB upstream), which is far too small for the
