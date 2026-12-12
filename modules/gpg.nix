@@ -38,18 +38,29 @@ let
       }
 
       # gpg-agent passes --display for the client's DISPLAY (long form, separate
-      # argument); accept the --display=VALUE and -D VALUE spellings too.
+      # argument); accept the --display=VALUE and -D VALUE spellings too. The
+      # same goes for --ttyname, which is the only way to know whether the
+      # caller actually had a usable terminal.
       display_arg=
       expect_display=0
+      ttyname_arg=
+      expect_ttyname=0
       for arg in "$@"; do
         if [[ $expect_display == 1 ]]; then
           display_arg=$arg
           expect_display=0
           continue
         fi
+        if [[ $expect_ttyname == 1 ]]; then
+          ttyname_arg=$arg
+          expect_ttyname=0
+          continue
+        fi
         case $arg in
           --display | -D) expect_display=1 ;;
           --display=*) display_arg=''${arg#--display=} ;;
+          --ttyname | -T) expect_ttyname=1 ;;
+          --ttyname=*) ttyname_arg=''${arg#--ttyname=} ;;
         esac
       done
 
@@ -110,6 +121,23 @@ let
         exec ${lib.getExe pkgs.pinentry-rofi} "$@"
       fi
 
+      # Headless/agent shells (e.g. T3 Code) strip WAYLAND_DISPLAY and DISPLAY,
+      # run with TERM=dumb and have no controlling TTY, so the TTY pinentry would
+      # cancel immediately even though a local Wayland session is running. Probe
+      # the session's runtime dir for a live compositor socket and use it.
+      # PINENTRY_USER_DATA=USE_TTY=1 already returned above, so real remote SSH
+      # sessions still stay on the terminal.
+      if [[ -z $ttyname_arg || ! -c $ttyname_arg || -z ''${TERM:-} || ''${TERM:-} == dumb ]]; then
+        runtime_dir=''${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+        for sock in "$runtime_dir"/wayland-[0-9]*; do
+          if [[ -S $sock ]]; then
+            export XDG_RUNTIME_DIR="$runtime_dir"
+            export WAYLAND_DISPLAY="''${sock##*/}"
+            exec ${lib.getExe pkgs.pinentry-rofi} "$@"
+          fi
+        done
+      fi
+
       tty_pinentry "$@"
     '';
   };
@@ -123,7 +151,7 @@ let
   # started from such a shell would inherit it and every GUI prompt would then
   # be redirected to the console.
   pinentryUserDataHook = ''
-    if [[ -z ''${WAYLAND_DISPLAY:-} && -z ''${DISPLAY:-} && -n ''${SSH_CONNECTION:-}''${SSH_TTY:-} ]]; then
+    if [[ -z ''${WAYLAND_DISPLAY:-} && -z ''${DISPLAY:-} && ( -n ''${SSH_TTY:-} || ( -n ''${SSH_CONNECTION:-} && ''${SSH_CONNECTION} != "127.0.0.1 0 "* ) ) ]]; then
       case ''${PINENTRY_USER_DATA:-} in
         *[Tt][Tt][Yy]*) ;;
         "") export PINENTRY_USER_DATA=USE_TTY=1 ;;
