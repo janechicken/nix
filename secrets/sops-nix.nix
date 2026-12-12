@@ -1,4 +1,9 @@
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
   jane = config.users.users.jane;
@@ -45,6 +50,9 @@ in
   sops.secrets."crowllm_api_key" = {
     owner = config.users.users.jane.name;
   };
+  sops.secrets."github_token" = {
+    owner = config.users.users.jane.name;
+  };
   # sops.secrets."gpg_key" = { # uncomment when needed
   #   owner = config.users.users.jane.name;
   # };
@@ -72,6 +80,8 @@ in
     _sops_env nanogpt_api_key NANOGPT_API_KEY
     _sops_env openrouter_api_key OPENROUTER_API_KEY
     _sops_env merge_api_key MERGE_GATEWAY_API_KEY
+    _sops_env github_token GH_TOKEN
+    _sops_env github_token GITHUB_TOKEN
     # Zed's [OI]-compatible edit prediction endpoint is DeepSeek.
     if [ -n "''${DEEPSEEK_API_KEY:-}" ]; then
       export ZED_OPEN_AI_COMPATIBLE_EDIT_PREDICTION_API_KEY="$DEEPSEEK_API_KEY"

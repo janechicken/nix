@@ -149,6 +149,16 @@ let
     '';
     meta = t3codePkg.meta;
   };
+
+  # Load GH_TOKEN/GITHUB_TOKEN from sops-nix at service start so `gh` and T3
+  # Code PR tools work without a login shell or putting the token in the unit.
+  t3codeServe = pkgs.writeShellScript "t3code-serve" ''
+    if [ -r /run/secrets/github_token ]; then
+      GH_TOKEN="$(cat /run/secrets/github_token)"
+      export GH_TOKEN GITHUB_TOKEN="$GH_TOKEN"
+    fi
+    exec ${lib.getExe' t3codePkg "t3"} serve --host 127.0.0.1 --port 3773
+  '';
 in
 {
   # ===========================================================================
@@ -251,7 +261,7 @@ in
       # `Environment=T3CODE_HOME=` back from this file to detect a stale
       # launcher, and `%h` would not resolve there.
       Environment = [ "T3CODE_HOME=${t3Home}" ];
-      ExecStart = "${lib.getExe' t3codePkg "t3"} serve --host 127.0.0.1 --port 3773";
+      ExecStart = "${t3codeServe}";
       KillMode = "mixed";
       TimeoutStopSec = 30;
       OOMPolicy = "continue";
