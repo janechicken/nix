@@ -31,6 +31,7 @@
     ../../modules/renix.nix
     ../../modules/rea.nix
     ../../modules/cua-driver.nix
+    ../../modules/voxtype.nix
     ../../secrets/home-secrets.nix
   ];
 

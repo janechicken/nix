@@ -2327,6 +2327,15 @@ let
     hl.bind(mainMod .. " + SHIFT + S", hl.dsp.exec_cmd("${screenshotScript}/bin/hypr-screenshot region"), { description = "screenshot selection" })
     hl.bind("SHIFT + Print", hl.dsp.exec_cmd("${screenshotScript}/bin/hypr-screenshot monitor-edit"), { description = "screenshot monitor in satty" })
 
+    ${lib.optionalString config.services.voxtype.enable ''
+      -- Voice dictation (Parakeet via voxtype): SUPER+D toggles recording.
+      hl.bind(
+        mainMod .. " + D",
+        hl.dsp.exec_cmd("${lib.getExe config.services.voxtype.package} record toggle"),
+        { description = "toggle voice dictation" }
+      )
+    ''}
+
     -- cue overlay control (global, no mainMod): CTRL+Return asks the overlay
     -- for an assist suggestion, CTRL+backslash shows/hides it.
     hl.bind(
