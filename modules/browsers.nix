@@ -23,6 +23,20 @@ let
   bravePipeWire = pkgs.brave.override {
     commandLineArgs = "--enable-features=WebRtcPipeWireCamera,AcceleratedVideoDecodeLinuxGL,AcceleratedVideoEncoder,WaylandWindowDecorations";
   };
+
+  # Helium (flake input, not an overlay) is `pkgs.callPackage ./package.nix {}` and
+  # takes a `commandLineArgs` argument, so no extra wrapper derivation is needed.
+  # It is appended as a SECOND `--add-flags`, i.e. AFTER the
+  # NIXOS_OZONE_WL+WAYLAND_DISPLAY expansion that carries
+  # `--ozone-platform-hint=auto --enable-features=WaylandWindowDecorations
+  # --enable-wayland-ime=true` — so the flag lands in the position that wins, and
+  # `WaylandWindowDecorations` has to be re-listed or it would be dropped by the
+  # last-`--enable-features`-wins rule. `--enable-wayland-ime=true` is a separate
+  # switch and survives. `commandLineArgs` is shell-escaped, so it cannot be made
+  # conditional; the flag is inert off Wayland.
+  heliumPipeWire = inputs.helium.packages.${pkgs.stdenv.hostPlatform.system}.default.override {
+    commandLineArgs = "--enable-features=WebRtcPipeWireCamera,WaylandWindowDecorations";
+  };
 in
 {
   programs.librewolf = {
@@ -85,6 +99,9 @@ in
         "privacy.sanitize.sanitizeOnShutdown" = false;
         "network.cookie.lifetimePolicy" = 0;
         "xpinstall.signatures.required" = false;
+        # Permit WebRTC camera capture through PipeWire/libcamera instead of
+        # requiring a plain UVC /dev/video* node.
+        "media.webrtc.camera.allow-pipewire" = true;
         # 0 = never draw tabs in titlebar -> no CSD -> no Firefox-drawn
         # min/max/close buttons. Awesome hides the server titlebar anyway.
         "browser.tabs.inTitlebar" = 0;
@@ -100,10 +117,11 @@ in
   home.packages = with pkgs; [
     bravePipeWire
     # `github:amaanq/helium-flake` (flake input, not a local overlay). Its
-    # wrapper already expands NIXOS_OZONE_WL + WAYLAND_DISPLAY into
+    # wrapper expands NIXOS_OZONE_WL + WAYLAND_DISPLAY into
     # `--ozone-platform-hint=auto --enable-features=WaylandWindowDecorations
-    # --enable-wayland-ime=true`, so no flags are passed here; user-level
+    # --enable-wayland-ime=true`; `heliumPipeWire` adds the PipeWire camera flag
+    # on top (see the `let` block above). User-level
     # `--enable-features`/`--disable-features` overrides are opt-in only.
-    inputs.helium.packages.${pkgs.stdenv.hostPlatform.system}.default
+    heliumPipeWire
   ];
 }

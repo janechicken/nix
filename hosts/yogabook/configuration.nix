@@ -231,6 +231,92 @@ let
         main()
   '';
 
+  # WirePlumber fragment for the split camera instance
+  # (`wireplumber-camera.service`) only. It is deliberately *not* part of
+  # `services.pipewire.wireplumber.extraConfig`: that set is built into
+  # `wireplumber-configs`, whose `52-mahua-split-camera` disables
+  # `hardware.video-capture` for the `main` profile and must never reach the
+  # camera instance. This package is instead handed to the camera unit through
+  # its own `XDG_DATA_DIRS` (see `wireplumber-camera.environment` below), so the
+  # two instances see disjoint fragment sets.
+  #
+  # `50-mahua-camera.conf`:
+  #   * `monitor.v4l2.rules` hides the 16 CAMSS DMA nodes (`/dev/video0..15`)
+  #     and the v4l2loopback virtual camera from PipeWire. They are raw ISP
+  #     capture channels with no usable format negotiation (they show up as 16
+  #     identical "Qualcomm Camera Subsystem [v4l2]" devices and apps pick the
+  #     wrong one), and the loopback is the *output* of
+  #     `mahua-camera-v4l2-relay`, so exposing it as a source would invite the
+  #     relay to pick up its own output.
+  #
+  #     Match keys, and why not `api.v4l2.cap.driver`: WirePlumber applies these
+  #     rules in `monitors/v4l2/create-device.lua`, on the properties emitted by
+  #     PipeWire's `api.v4l2.enum.udev` SPA device *before* the SPA v4l2 device
+  #     is created, so only udev-derived keys exist there
+  #     (`spa/plugins/v4l2/v4l2-udev.c: emit_object_info()`). `api.v4l2.cap.driver`
+  #     comes from `VIDIOC_QUERYCAP` inside `libspa-v4l2`, i.e. it appears only
+  #     *after* activation, so a rule matching on it never fires — verified on
+  #     this machine by running a second `wireplumber -p <v4l2-only>` against the
+  #     live daemon: `device.bus-path`, `device.product.name` and `device.name`
+  #     rules each removed all 16 devices (19 device objects with the rule vs 35
+  #     without), while an `api.v4l2.cap.driver` rule changed nothing. The keys
+  #     used below are the udev ones: `device.bus-path` is `ID_PATH`
+  #     (`platform-acb6000.isp`, the CAMSS ISP instance), `device.product.name`
+  #     is `ID_V4L_PRODUCT` (= `v4l2_capability.card`), and `device.description`
+  #     is what `monitors/v4l2/name-device.lua` derives from it. Real external
+  #     USB UVC webcams are untouched: their bus-path is `pci-*`/`usb-*` and
+  #     their card name is the model, not either string below.
+  #   * `monitor.libcamera.rules` gives the ov08x40 node a stable human name.
+  #     WirePlumber's own `name-node.lua` would call it "Built-in Front Camera"
+  #     if the sensor reported a location; the DT `orientation`/`rotation`
+  #     properties now do, so this rule mainly guarantees the name regardless.
+  wireplumberCameraConfig = pkgs.runCommandLocal "wireplumber-camera-config" { } ''
+    mkdir -p $out/share/wireplumber/wireplumber.conf.d
+    cat > $out/share/wireplumber/wireplumber.conf.d/50-mahua-camera.conf <<'EOF'
+    monitor.v4l2.rules = [
+      # The 16 CAMSS DMA capture nodes (msm_vfe0_video0..3, ...).
+      {
+        matches = [
+          { "device.bus-path" = "platform-acb6000.isp" }
+          { "device.product.name" = "Qualcomm Camera Subsystem" }
+        ]
+        actions = {
+          update-props = {
+            "device.disabled" = true
+          }
+        }
+      }
+      # The v4l2loopback node that `mahua-camera-v4l2-relay` writes to
+      # (`card_label="Built-in Camera"` in boot.extraModprobeConfig).
+      {
+        matches = [
+          { "device.product.name" = "Built-in Camera" }
+          { "device.description" = "Built-in Camera" }
+        ]
+        actions = {
+          update-props = {
+            "device.disabled" = true
+          }
+        }
+      }
+    ]
+
+    monitor.libcamera.rules = [
+      {
+        matches = [
+          { "node.name" = "~libcamera_input.*" }
+        ]
+        actions = {
+          update-props = {
+            "node.description" = "Built-in Camera"
+            "node.nick" = "Built-in Camera"
+          }
+        }
+      }
+    ]
+    EOF
+  '';
+
   # Watch the 83QR camera privacy shutter (SW_CAMERA_LENS_COVER) and keep the
   # OV08X40 bound only while the slider is open. Stdlib only, no external deps.
   mahuaCameraShutter = pkgs.writeText "mahua-camera-shutter.py" ''
@@ -244,15 +330,33 @@ let
     neither the gpio-keys node name nor the I2C adapter number is stable.
 
     Runs once at boot (applying the current slider state) and then blocks on
-    the evdev node. Every bind/unbind is followed by a restart of
-    `wireplumber-camera.service` (`wireplumber -p video-capture`), because
-    libcamera's "simple" pipeline does not hotplug /dev/media0 subdev
-    bind/unbind events. Only that split camera instance is restarted: the main
-    `wireplumber.service` keeps Bluetooth, ALSA and policy running, so a
-    shutter flip never drops audio or re-probes the ADSP. Shutter edges are
-    coalesced: a burst of chatter is collapsed into one restart after the
-    switch settles, and restarts are spaced out so systemd's default start
-    limit is never tripped. Stdlib only.
+    the evdev node.
+
+    Ordering is load-bearing in both directions, because libcamera's "simple"
+    pipeline holds `/dev/media0` and the `/dev/v4l-subdev*` nodes open while it
+    streams, and unbinding the sensor underneath an active pipeline is the race
+    this daemon exists to avoid:
+
+      * closing: stop `mahua-camera-v4l2-relay` and then
+        `wireplumber-camera` in every session *first* (so the media device and
+        subdevs are closed), unbind ov08x40, then start
+        `wireplumber-camera` again so an external USB UVC webcam still works
+        without the built-in sensor.
+      * opening: bind ov08x40, wait (25 ms poll, 2 s cap) for udev to publish
+        `/sys/bus/i2c/devices/<dev>/video4linux/v4l-subdev*` instead of
+        sleeping blindly, then restart `wireplumber-camera` (and the relay, if
+        PipeWire is running) so the new subdev is enumerated.
+
+    Only the split camera instance is restarted: the main `wireplumber.service`
+    keeps Bluetooth, ALSA and policy running, so a shutter flip never drops
+    audio or re-probes the ADSP.
+
+    Shutter edges are coalesced for SETTLE_SECONDS, and after every transition
+    the queued evdev events are drained and the live switch state is re-read
+    with EVIOCGSW: if the physical slider moved during the transition the
+    daemon converges immediately on the real hardware state, so the software
+    state can never drift from or lag behind the slider. `StartLimitIntervalSec
+    = 0` on both camera units means the restarts need no cooldown. Stdlib only.
     """
 
     import errno
@@ -273,20 +377,30 @@ let
     SYSTEMCTL = "${pkgs.systemd}/bin/systemctl"
 
     # The split camera-only WirePlumber instance (`wireplumber -p
-    # video-capture`), never the main `wireplumber.service`.
+    # video-capture`), never the main `wireplumber.service`, plus the V4L2
+    # compatibility relay that consumes its libcamera node.
     CAMERA_SESSION_UNIT = "wireplumber-camera.service"
+    RELAY_SESSION_UNIT = "mahua-camera-v4l2-relay.service"
 
     # struct input_event on 64-bit Linux: tv_sec, tv_usec, type, code, value.
     INPUT_EVENT = struct.Struct("<qqHHi")
 
-    # A shutter burst (e.g. ~1 s open/close chatter) must stay quiet for
-    # SETTLE_SECONDS before a `wireplumber-camera` restart, and restarts are
-    # never closer than MIN_REFRESH_SECONDS apart. Both exist to stay well
-    # under systemd's default StartLimitBurst=5 / StartLimitIntervalSec=10s,
-    # which otherwise trips and leaves `wireplumber-camera` failed until
-    # someone resets it.
-    SETTLE_SECONDS = 2.0
-    MIN_REFRESH_SECONDS = 4.0
+    # A shutter burst (e.g. open/close chatter) must stay quiet for
+    # SETTLE_SECONDS before the transition runs. Short on purpose: systemd's
+    # default StartLimitBurst=5 / StartLimitIntervalSec=10s is neutralised by
+    # `StartLimitIntervalSec = 0` on both camera units, so there is no cooldown
+    # to respect and the slider feels immediate.
+    SETTLE_SECONDS = 0.15
+
+    # Opening: `ov08x40` binding is synchronous, but the v4l-subdev appears only
+    # when udev processes the uevent. Poll instead of sleeping blind.
+    SUBDEV_POLL_INTERVAL = 0.025
+    SUBDEV_TIMEOUT = 2.0
+
+    # A convergence loop is bounded: the switch is already settled when it
+    # starts, so more than a couple of iterations means the hardware is
+    # genuinely flapping and the next evdev edge will pick it up.
+    MAX_CONVERGE_STEPS = 4
 
     # _IOC(_IOC_READ, 'E', 0x1b, sizeof(unsigned long)) -> 0x8008451b on 64-bit.
     _IOC_READ = 2
@@ -412,11 +526,86 @@ let
         return result.stdout.decode("utf-8", "replace").strip()
 
 
+    def run_user_command(user, *args):
+        """Run `systemctl --user <args>` for user; return True on success."""
+        try:
+            result = user_command(user, *args)
+        except (OSError, subprocess.SubprocessError) as exc:
+            log("%s for %s failed: %s" % (" ".join(args), user, exc))
+            return False
+        if result.returncode != 0:
+            log(
+                "%s for %s exited %d: %s"
+                % (
+                    " ".join(args),
+                    user,
+                    result.returncode,
+                    result.stdout.decode("utf-8", "replace").strip(),
+                )
+            )
+            return False
+        return True
+
+
+    def session_users():
+        """Yield the user name of every session with a live user bus."""
+        for bus in sorted(glob.glob("/run/user/*/bus")):
+            uid = os.path.basename(os.path.dirname(bus))
+            if not uid.isdigit():
+                continue
+            try:
+                yield pwd.getpwuid(int(uid)).pw_name
+            except KeyError:
+                log("no passwd entry for uid %s; skipping session" % uid)
+
+
+    def pipewire_active(user):
+        return user_unit_state(user, "pipewire.service") == "active"
+
+
+    def stop_camera_units():
+        """Stop the relay and the camera WirePlumber in every session.
+
+        This runs *before* ov08x40 is unbound: libcamera's "simple" pipeline
+        keeps /dev/media0 and the /dev/v4l-subdev* nodes open while it streams,
+        and unbinding the sensor underneath it is the race that wedges the
+        pipeline. The relay is stopped first because it is the one holding a
+        pipewiresrc connection to the libcamera node.
+        """
+        for user in session_users():
+            for unit in (RELAY_SESSION_UNIT, CAMERA_SESSION_UNIT):
+                if user_unit_state(user, unit) in ("active", "activating", "reloading"):
+                    log("stopping %s for %s" % (unit, user))
+                    run_user_command(user, "stop", unit)
+
+
+    def start_camera_monitor():
+        """Start `wireplumber-camera` in every session that runs PipeWire.
+
+        Used after the sensor has been unbound: the camera instance still
+        enumerates external USB UVC webcams, it just has no ov08x40 any more.
+
+        This also pulls `mahua-camera-v4l2-relay` back in through its
+        `WantedBy=wireplumber-camera.service`, which is intentional: while the
+        shutter is closed the relay keeps `/dev/video20` alive with its black
+        splash frame instead of leaving a device that V4L2 apps cannot open, and
+        its input pipeline stays NULL because there is no libcamera node to
+        subscribe to.
+        """
+        for user in session_users():
+            if not pipewire_active(user):
+                log("no PipeWire session for %s; not starting camera monitor" % user)
+                continue
+            log("starting %s for %s" % (CAMERA_SESSION_UNIT, user))
+            run_user_command(user, "reset-failed", CAMERA_SESSION_UNIT)
+            run_user_command(user, "start", CAMERA_SESSION_UNIT)
+
+
     def refresh_camera_monitor():
-        """Restart the split camera WirePlumber in every user session.
+        """Restart the camera WirePlumber (and relay) in every user session.
 
         libcamera's "simple" pipeline only enumerates /dev/media0 subdevs when
-        WirePlumber starts, so an ov08x40 bind/unbind is invisible to it.
+        WirePlumber starts, so an ov08x40 bind is invisible to it.
 
         Only `wireplumber-camera.service` (`wireplumber -p video-capture`) is
         restarted. The main `wireplumber.service` (Bluetooth, ALSA, policy,
@@ -429,16 +618,11 @@ let
         reset and then restarted explicitly. Sessions with neither the camera
         instance (active or failed) nor PipeWire active are skipped so no
         camera WirePlumber is spawned where nothing consumes it.
+
+        The relay is restarted afterwards (it needs the libcamera node to have
+        been re-enumerated first) and only where PipeWire is up.
         """
-        for bus in sorted(glob.glob("/run/user/*/bus")):
-            uid = os.path.basename(os.path.dirname(bus))
-            if not uid.isdigit():
-                continue
-            try:
-                user = pwd.getpwuid(int(uid)).pw_name
-            except KeyError:
-                log("no passwd entry for uid %s; not restarting wireplumber-camera" % uid)
-                continue
+        for user in session_users():
             camera = user_unit_state(user, CAMERA_SESSION_UNIT)
             if camera is None:
                 continue
@@ -446,62 +630,57 @@ let
                 steps = ("reset-failed", "restart")
             elif camera == "active":
                 steps = ("restart",)
-            elif user_unit_state(user, "pipewire.service") == "active":
+            elif pipewire_active(user):
                 # PipeWire is up but the camera instance is not: bring it back.
-                steps = ("restart",)
+                steps = ("start",)
             else:
-                log("no PipeWire session for %s; not starting wireplumber-camera" % user)
+                log("no PipeWire session for %s; not starting camera monitor" % user)
                 continue
-            log("refreshing wireplumber-camera for %s (%s)" % (user, " + ".join(steps)))
+            log("refreshing %s for %s (%s)" % (CAMERA_SESSION_UNIT, user, " + ".join(steps)))
             for step in steps:
-                try:
-                    result = user_command(user, step, CAMERA_SESSION_UNIT)
-                except (OSError, subprocess.SubprocessError) as exc:
-                    log("wireplumber-camera %s for %s failed: %s" % (step, user, exc))
-                    break
-                if result.returncode != 0:
-                    log(
-                        "wireplumber-camera %s for %s exited %d: %s"
-                        % (
-                            step,
-                            user,
-                            result.returncode,
-                            result.stdout.decode("utf-8", "replace").strip(),
-                        )
-                    )
+                if not run_user_command(user, step, CAMERA_SESSION_UNIT):
                     break
 
+            if not pipewire_active(user):
+                continue
+            relay = user_unit_state(user, RELAY_SESSION_UNIT)
+            if relay == "failed":
+                run_user_command(user, "reset-failed", RELAY_SESSION_UNIT)
+            log("restarting %s for %s" % (RELAY_SESSION_UNIT, user))
+            run_user_command(user, "restart", RELAY_SESSION_UNIT)
 
-    def apply_state(dev, closed):
-        """Apply the shutter state; return the bind/unbind action, or None."""
-        if closed and is_bound(dev):
-            return set_bound(dev, False)
-        if not closed and not is_bound(dev):
-            return set_bound(dev, True)
-        return None
+
+    def wait_for_subdev(dev):
+        """Wait until udev published the sensor's v4l-subdev; return True if seen."""
+        pattern = "/sys/bus/i2c/devices/%s/video4linux/v4l-subdev*" % dev
+        deadline = time.monotonic() + SUBDEV_TIMEOUT
+        while True:
+            if glob.glob(pattern):
+                return True
+            if time.monotonic() >= deadline:
+                log("no v4l-subdev for %s after %.1fs; continuing" % (dev, SUBDEV_TIMEOUT))
+                return False
+            time.sleep(SUBDEV_POLL_INTERVAL)
 
 
-    def apply_and_refresh(dev, closed, last_refresh):
-        """Apply the state and, only if it changed, rescan the camera instance.
-
-        Returns the monotonic timestamp of the last `wireplumber-camera`
-        refresh; it is passed back in so restarts stay at least
-        MIN_REFRESH_SECONDS apart even when the slider keeps flip-flopping.
-        """
-        action = apply_state(dev, closed)
-        if action is None:
-            return last_refresh
-        if action == "bind":
-            # Let udev finish creating /dev/v4l-subdev* before the rescan.
-            time.sleep(0.3)
-        wait = last_refresh + MIN_REFRESH_SECONDS - time.monotonic()
-        if wait > 0:
-            # Cooldown, not a dropped refresh: the state is already applied and
-            # the restart below still runs, just late enough to keep systemd's
-            # start limit out of reach.
-            time.sleep(wait)
+    def transition(dev, closed):
+        """Drive the hardware to the requested shutter state; return the action."""
+        if closed:
+            if not is_bound(dev):
+                # Already unbound: no pipeline work needed.
+                return None
+            # Order matters: close the pipelines first, then unbind, then bring
+            # the camera monitor back for external USB UVC webcams.
+            stop_camera_units()
+            action = set_bound(dev, False)
+            start_camera_monitor()
+            return action
+        if is_bound(dev):
+            return None
+        action = set_bound(dev, True)
+        wait_for_subdev(dev)
         refresh_camera_monitor()
-        return time.monotonic()
+        return action
 
 
     def drain_events(fd, buffered, timeout):
@@ -531,6 +710,36 @@ let
         return values
 
 
+    def read_shutter_closed(fd):
+        """Return 1 if the physical shutter is closed right now, else 0."""
+        return 1 if read_switches(fd) & (1 << SW_CAMERA_LENS_COVER) else 0
+
+
+    def converge(dev, fd, buffered, closed):
+        """Apply the state, then follow the *physical* switch if it moved.
+
+        The transition takes real time (unit stops, udev, restarts), and the
+        slider can be flipped again while it runs. Instead of trusting the
+        event that triggered it, the queued events are drained and the live
+        state is re-read with EVIOCGSW afterwards, so the software state
+        converges on the hardware and can neither drift nor lag behind it.
+        """
+        for _step in range(MAX_CONVERGE_STEPS):
+            transition(dev, closed)
+            while drain_events(fd, buffered, 0):
+                pass
+            take_shutter_values(buffered)
+            live = read_shutter_closed(fd)
+            if live == closed:
+                return
+            log(
+                "shutter moved during transition (now %s); converging"
+                % ("closed" if live else "open")
+            )
+            closed = live
+        log("shutter still moving after %d steps; waiting for the next edge" % MAX_CONVERGE_STEPS)
+
+
     def main():
         node = find_switch_device()
         if node is None:
@@ -555,20 +764,14 @@ let
 
         try:
             try:
-                state = read_switches(fd)
+                closed = read_shutter_closed(fd)
             except OSError as exc:
                 log("EVIOCGSW on %s failed: %s" % (node, exc))
                 return 0
-            # No prior restart, so the boot-time apply is never delayed.
-            last_refresh = time.monotonic() - MIN_REFRESH_SECONDS
-            last_refresh = apply_and_refresh(
-                dev,
-                1 if state & (1 << SW_CAMERA_LENS_COVER) else 0,
-                last_refresh,
-            )
+            buffered = bytearray()
+            converge(dev, fd, buffered, closed)
             log("watching %s for SW_CAMERA_LENS_COVER on %s" % (node, dev))
 
-            buffered = bytearray()
             while True:
                 try:
                     while not drain_events(fd, buffered, None):
@@ -577,9 +780,8 @@ let
                     if not latest:
                         continue
                     # Coalesce a burst: act only once the slider has been quiet
-                    # for SETTLE_SECONDS, using the last value seen. ~1 s
-                    # open/close chatter thus yields a single
-                    # `wireplumber-camera` restart instead of one per edge.
+                    # for SETTLE_SECONDS, using the last value seen, so a quick
+                    # open/close flick yields a single transition.
                     try:
                         while drain_events(fd, buffered, SETTLE_SECONDS):
                             moved = take_shutter_values(buffered)
@@ -588,10 +790,12 @@ let
                     except EOFError:
                         # Node gone mid-burst: apply the last state seen before
                         # leaving, as the per-edge version did.
-                        apply_and_refresh(dev, latest[-1], last_refresh)
+                        transition(dev, latest[-1])
                         log("%s reached EOF; exiting" % node)
                         return 0
-                    last_refresh = apply_and_refresh(dev, latest[-1], last_refresh)
+                    # converge() re-reads EVIOCGSW, so the event value is only
+                    # the trigger: a flip during the transition wins.
+                    converge(dev, fd, buffered, latest[-1])
                 except EOFError:
                     log("%s reached EOF; exiting" % node)
                     return 0
@@ -799,9 +1003,34 @@ in
   system.autoUpgrade.enable = false;
   system.autoUpgrade.allowReboot = false;
 
-  # OBS virtual camera compiles out-of-tree v4l2loopback against Linux 7.4-rc3,
-  # which risks aborting nixos-install on a kernel API mismatch.
+  # OBS's own virtual camera is forced off: `programs.obs-studio
+  # .enableVirtualCamera` adds *another* `v4l2loopback` to
+  # `boot.extraModulePackages` and, worse, writes its own
+  # `options v4l2loopback ...` line to `boot.extraModprobeConfig`, which would
+  # either conflict with the `exclusive_caps=1 video_nr=20 card_label="Built-in
+  # Camera"` line below or silently win over it (both are appended to the same
+  # modprobe.d file). The module itself is built here from the same
+  # `linuxPackages_mahua` and verified to compile against 7.4-rc3 (0.15.4), and
+  # OBS still gets a working virtual camera through `/dev/video20`.
   programs.obs-studio.enableVirtualCamera = lib.mkForce false;
+
+  # Universal V4L2 compatibility for the libcamera-only ov08x40: a
+  # `v4l2loopback` device at /dev/video20 that `mahua-camera-v4l2-relay`
+  # (systemd.user.services below) feeds from PipeWire on demand.
+  #
+  # The module is built out-of-tree against `linuxPackages_mahua`; this was
+  # verified with
+  #   nix build .#nixosConfigurations.yogabook.pkgs.linuxPackages_mahua.v4l2loopback
+  # (v4l2loopback 0.15.4, no API drift on 7.4.0-rc3).
+  #
+  # `exclusive_caps=1` makes the node advertise only OUTPUT caps until the relay
+  # opens it and only CAPTURE caps afterwards, which is what V4L2 consumers such
+  # as Chrome/Electron require (without it they enumerate a bidirectional device
+  # and refuse it). `video_nr=20` keeps it clear of the CAMSS nodes
+  # (/dev/video0..15) and of any USB webcam that udev numbers next; with
+  # `devices` left at its default of -1 the module derives the device count from
+  # `video_nr`, i.e. exactly one device.
+  boot.extraModulePackages = [ config.boot.kernelPackages.v4l2loopback ];
 
   # Hardware Device Tree for Lenovo Yoga Slim 7 14Q8Y11 (Mahua).
   # hardware.deviceTree only selects (and overlays) the DTB package; NixOS's
@@ -1068,6 +1297,9 @@ in
     kernelModules = [
       "qrtr_mhi"
       "ath12k_wifi7"
+      # V4L2 compatibility node for the libcamera-only ov08x40 (see the
+      # `boot.extraModulePackages` / `extraModprobeConfig` entries above).
+      "v4l2loopback"
     ];
 
     # Idle power sysctls: disable the periodic PMU NMI watchdog across all
@@ -1110,6 +1342,13 @@ in
       softdep i2c_qcom_cci pre: camcc_glymur
       softdep phy_qcom_mipi_csi2 pre: camcc_glymur
       softdep qcom_camss pre: camcc_glymur
+
+      # V4L2 compatibility node at /dev/video20, fed on demand by
+      # `mahua-camera-v4l2-relay` (see the systemd.user.services entry). The
+      # label is what V4L2 consumers show as the camera name; the device is
+      # hidden from PipeWire itself by `50-mahua-camera.conf` so the relay
+      # cannot pick up its own output.
+      options v4l2loopback exclusive_caps=1 video_nr=20 card_label="Built-in Camera"
     '';
 
     blacklistedKernelModules = [
@@ -1320,18 +1559,34 @@ in
     # (PartOf). The hardening set is copied from the packaged unit and is safe
     # for libcamera/v4l2 because `main` already ran the same monitors under it
     # before this split. The audio-only environment of `wireplumber.service`
-    # (ALSA_CONFIG_UCM2/LV2_PATH/LADSPA_PATH) is deliberately NOT copied, and
-    # XDG_DATA_DIRS stays unset: the compiled-in `${pkgs.wireplumber}/share`
-    # provides `wireplumber.conf` + `scripts/`, while the `wireplumber-configs`
-    # fragments (`51-mahua-audio`, `51-bluez-a2dp-only`,
-    # `52-mahua-split-camera`) only tune ALSA/bluez/`main` and must not leak
-    # into the camera instance.
+    # (ALSA_CONFIG_UCM2/LV2_PATH/LADSPA_PATH) is deliberately NOT copied.
+    #
+    # XDG_DATA_DIRS is set explicitly (WirePlumber 0.5 reads `wireplumber.conf`
+    # and then every `share/wireplumber/wireplumber.conf.d/*.conf` fragment from
+    # it; verified against the 0.5.19 binary and by loading the fragment with
+    # `wp_base_dirs_find_file` at WIREPLUMBER_DEBUG=4) to exactly two entries:
+    #   * `wireplumberCameraConfig` -> `50-mahua-camera.conf`, which hides the 16
+    #     raw CAMSS nodes and the v4l2loopback device and names the ov08x40 node
+    #     "Built-in Camera";
+    #   * `${pkgs.wireplumber}/share` -> the packaged `wireplumber.conf` +
+    #     `scripts/` (also compiled in, listed for clarity).
+    # `wireplumber-configs` is deliberately absent: its `51-mahua-audio`,
+    # `51-bluez-a2dp-only` and `52-mahua-split-camera` fragments only tune
+    # ALSA/bluez/`main`, and `52-mahua-split-camera` would disable
+    # `hardware.video-capture` in this very instance.
+    #
+    # `StartLimitIntervalSec = 0` disables systemd's start rate limit for this
+    # unit: the privacy shutter restarts it on every slider edge, and the
+    # daemon deliberately has no cooldown, so the default 5-starts-in-10s budget
+    # would otherwise leave the unit failed.
     wireplumber-camera = {
       description = "WirePlumber camera session manager (v4l2 + libcamera)";
       wantedBy = [ "pipewire.service" ];
       bindsTo = [ "pipewire.service" ];
       after = [ "pipewire.service" ];
       partOf = [ "pipewire.service" ];
+      environment.XDG_DATA_DIRS = "${wireplumberCameraConfig}/share:${pkgs.wireplumber}/share";
+      unitConfig.StartLimitIntervalSec = 0;
       serviceConfig = {
         Type = "simple";
         ExecStart = "${pkgs.wireplumber}/bin/wireplumber -p video-capture";
@@ -1344,6 +1599,87 @@ in
         # Same filter as the packaged unit, on one line: `@system-service` plus
         # `mincore` (libcamera's buffer mapping).
         SystemCallFilter = "@system-service mincore";
+      };
+    };
+
+    # Universal V4L2 compatibility for the libcamera-only sensor.
+    #
+    # The ov08x40 is exposed through libcamera (PipeWire) only: there is no
+    # `/dev/videoN` capture node for it, so V4L2-only consumers (Zoom, Slack,
+    # Electron, `ffmpeg -f v4l2`, ...) cannot see the camera at all. This relay
+    # republishes it as `/dev/video20` (`v4l2loopback`, card label "Built-in
+    # Camera") by pulling the libcamera node from PipeWire with `pipewiresrc`
+    # and pushing it into `v4l2sink`.
+    #
+    # It is on-demand, not always-on: `v4l2-relayd` subscribes to
+    # `V4L2_EVENT_PRI_CLIENT_USAGE` on the loopback device and only sets its
+    # *input* pipeline (the `pipewiresrc` side) to PLAYING while at least one
+    # V4L2 client holds `/dev/video20` open. With no consumer the input pipeline
+    # is NULL, so nothing is subscribed in PipeWire, libcamera never streams and
+    # the relay costs 0% CPU with the camera physically off; the output pipeline
+    # only plays a two-frame black "splash" and then idles. Verified against
+    # v4l2-relayd 0.2.0's `main()`/`v4l2sink_event_callback()`.
+    #
+    # `target-object` is the libcamera node name from WirePlumber's
+    # `monitors/libcamera/name-node.lua` (`libcamera_input.` + the sanitised
+    # `/dev/media0` device name, i.e. the DT path), so the relay always follows
+    # the built-in sensor and never the external USB webcam that the default
+    # session policy would otherwise prefer. The node only exists while the
+    # sensor is bound, which is why `mahua-camera-shutter` stops this unit
+    # before unbinding and restarts it after rebinding.
+    #
+    # `GST_PLUGIN_SYSTEM_PATH_1_0` + `GST_PLUGIN_SCANNER_1_0` are set by hand:
+    # a systemd unit gets none of the `gst_all_1` setup hooks, and
+    # `libgstpipewire.so` (pipewiresrc) ships with PipeWire, not GStreamer.
+    # `pipewiresrc`/`videoconvert`/`v4l2sink`/`videotestsrc`/`imagefreeze`
+    # were all verified present in these paths with `gst-inspect-1.0`.
+    mahua-camera-v4l2-relay = {
+      description = "Relay the PipeWire camera to /dev/video20 (V4L2 compatibility)";
+      wantedBy = [ "wireplumber-camera.service" ];
+      after = [
+        "pipewire.service"
+        "wireplumber-camera.service"
+      ];
+      bindsTo = [ "pipewire.service" ];
+      partOf = [ "pipewire.service" ];
+      unitConfig.StartLimitIntervalSec = 0;
+      serviceConfig = {
+        Type = "simple";
+        ExecStart =
+          "${pkgs.v4l2-relayd}/bin/v4l2-relayd "
+          + "-i 'pipewiresrc target-object=libcamera_input._base_soc_0_cci_ac16000_i2c-bus_1_camera_10"
+          + " ! videoconvert"
+          + " ! video/x-raw,format=YUY2,width=1280,height=720,framerate=30/1' "
+          + "-o 'appsrc name=appsrc caps=video/x-raw,format=YUY2,width=1280,height=720,framerate=30/1"
+          + " ! videoconvert ! v4l2sink name=v4l2sink device=/dev/video20' "
+          + "-s 'videotestsrc num-buffers=1 pattern=black ! videoconvert"
+          + " ! video/x-raw,format=YUY2,width=1280,height=720,framerate=30/1"
+          + " ! imagefreeze num-buffers=2'";
+        # v4l2-relayd exits on any output-pipeline error (e.g. /dev/video20 not
+        # there yet because modprobe lost a race at boot); StartLimitIntervalSec
+        # = 0 keeps those routine restarts from tripping the start limit.
+        Restart = "always";
+        RestartSec = 1;
+        Slice = "session.slice";
+        # NoNewPrivileges only: the relay needs the PipeWire socket
+        # (XDG_RUNTIME_DIR) and read/write access to /dev/video20, and
+        # GStreamer's plugin scanner is exec'd, so the wireplumber-camera
+        # hardening set (MemoryDenyWriteExecute, SystemCallFilter) is not
+        # reused here.
+        NoNewPrivileges = true;
+      };
+      environment = {
+        # `gstreamer.out` explicitly: the package's default output is `bin`
+        # (bin/ + share/ only), while `coreelements` lives in `lib/gstreamer-1.0`
+        # of the `out` output. Same selection as nixpkgs' own
+        # `services.v4l2-relayd` module.
+        GST_PLUGIN_SYSTEM_PATH_1_0 = lib.makeSearchPath "lib/gstreamer-1.0" [
+          pkgs.gst_all_1.gstreamer.out
+          pkgs.gst_all_1.gst-plugins-base
+          pkgs.gst_all_1.gst-plugins-good
+          pkgs.pipewire
+        ];
+        GST_PLUGIN_SCANNER_1_0 = "${pkgs.gst_all_1.gstreamer.out}/libexec/gstreamer-1.0/gst-plugin-scanner";
       };
     };
   };
@@ -1464,10 +1800,15 @@ in
   # The daemon discovers the evdev node (by the gpio-keys label or by the
   # capability bit) and the I2C client (by driver name) at run time, applies
   # the current state immediately, then blocks on the evdev node.
-  # Each change restarts only the split `wireplumber-camera.service` (see the
-  # WirePlumber block above), so the privacy switch never touches the main
-  # `wireplumber.service` and cannot drop Bluetooth audio or re-probe
-  # ALSA/ADSP.
+  #
+  # Each change touches only the split camera units (see the
+  # systemd.user.services block above): closing stops
+  # `mahua-camera-v4l2-relay` + `wireplumber-camera` (so /dev/media0 and the
+  # v4l-subdevs are closed before the sensor is unbound), unbinds ov08x40 and
+  # starts `wireplumber-camera` again for external USB UVC webcams; opening
+  # binds ov08x40, waits for the v4l-subdev, then restarts both units. The main
+  # `wireplumber.service` is never touched, so the privacy switch cannot drop
+  # Bluetooth audio or re-probe ALSA/ADSP.
   systemd.services.mahua-camera-shutter = {
     description = "Bind/unbind the OV08X40 camera around the 83QR privacy shutter";
     wantedBy = [ "multi-user.target" ];

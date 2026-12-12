@@ -649,6 +649,22 @@
 				compatible = "ovti,ov08x40";
 				reg = <0x10>;
 
+				/* Mounting metadata, consumed by ov08x40.c through
+				 * v4l2_fwnode_device_parse() +
+				 * v4l2_ctrl_new_fwnode_properties(), i.e. it turns
+				 * into the V4L2_CID_CAMERA_SENSOR_LOCATION /
+				 * _ROTATION controls libcamera reads in
+				 * CameraSensor::initProperties(). Without them
+				 * libcamera logs "Failed to retrieve the camera
+				 * location" and "Rotation control not available".
+				 * `orientation = <0>` is MEDIA_ORIENTATION_FRONT
+				 * (the user-facing camera on a laptop), and the
+				 * sensor sits upright in the bezel, so rotation
+				 * stays 0 (the enum is 0/90/180/270).
+				 */
+				orientation = <0>;
+				rotation = <0>;
+
 				/* OV08X40 DOVDD 1.8 V / AVDD 2.8 V / DVDD 1.104 V,
 				 * i.e. PM8010 LDO4 / LDO7 / LDO2.
 				 */
