@@ -27,6 +27,7 @@
     ../../modules/nix-ld.nix
     ../../modules/ntsync.nix
     ../../modules/tailscale.nix
+    ../../modules/tailnet-access.nix
     ../../modules/virtualisation.nix
     ../../modules/hyprland.nix
     inputs.sops-nix.nixosModules.sops

@@ -10,6 +10,9 @@
 # `openFirewall` and `trustedInterfaces` are declarative only today; they keep
 # direct (non-DERP) peer connections and tailnet traffic working if the
 # firewall is ever turned back on.
+#
+# Remote access (sshd + SFTP/rsync/sshfs) is restricted to the tailnet in
+# modules/tailnet-access.nix.
 {
   services.tailscale = {
     enable = true;

@@ -829,6 +829,7 @@ in
     ../../modules/nix-ld.nix
     ../../modules/networking.nix
     ../../modules/tailscale.nix
+    ../../modules/tailnet-access.nix
     ../../modules/sing-box.nix
     ../../modules/virtualisation.nix
     ../../modules/hyprland.nix
@@ -1458,7 +1459,6 @@ in
         PowerKeyIgnoreInhibited = "yes";
       };
     };
-    openssh.enable = true;
   };
 
   programs.zsh.enable = true;
