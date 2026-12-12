@@ -77,10 +77,9 @@
       }
     ];
     isLaptop = false;
-    # The old .xinitrc layout made DP-3 primary, but DP-1 is the panel the
-    # pointer/session should start on (cursor.default_monitor + xrandr --primary
-    # for XWayland).
-    primaryMonitor = "DP-1";
+    # DP-3 is the startup cursor / primary output, matching the old .xinitrc
+    # layout: it drives cursor.default_monitor and `xrandr --primary` (XWayland).
+    primaryMonitor = "DP-3";
     vrr = 2;
     idleLockTimeout = null;
     idleDpmsTimeout = null;
