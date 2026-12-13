@@ -36,4 +36,27 @@
   security.pam.services = {
     login.enableGnomeKeyring = true;
   };
+
+  # `services.getty.autologinUser` (modules/hyprland.nix) skips PAM password
+  # entry, so `PAM_AUTHTOK` is unset and `pam_gnome_keyring` leaves even a
+  # passwordless `login` keyring locked at boot. Calling `Service.Unlock`
+  # without invoking any returned Prompt object silently unlocks `login`, and
+  # `gnome-keyring` then auto-unlocks `aliases/default` (`Default Keyring`)
+  # from the entry saved in `login`. On hosts where a keyring needs a password
+  # this is a harmless no-op, so Electron/Chromium apps (T3 Code) start with
+  # secrets available instead of prompting.
+  systemd.user.services.gnome-keyring-unlock = {
+    description = "Silently unlock passwordless login and default GNOME keyrings";
+    after = [ "dbus.socket" ];
+    requires = [ "dbus.socket" ];
+    wantedBy = [ "default.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = pkgs.writeShellScript "gnome-keyring-unlock" ''
+        ${pkgs.systemd}/bin/busctl --user call org.freedesktop.secrets /org/freedesktop/secrets org.freedesktop.Secret.Service Unlock ao 1 /org/freedesktop/secrets/collection/login >/dev/null 2>&1 || true
+        ${pkgs.systemd}/bin/busctl --user call org.freedesktop.secrets /org/freedesktop/secrets org.freedesktop.Secret.Service Unlock ao 1 /org/freedesktop/secrets/aliases/default >/dev/null 2>&1 || true
+      '';
+    };
+  };
 }
