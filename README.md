@@ -401,9 +401,9 @@ Create `hosts/NEW_HOSTNAME/home.nix` if you want user-specific configuration:
   ];
   
   # Dotfile management
-  home.file.".config/nvim" = {
+  home.file.".config/zed" = {
     recursive = true;
-    source = ../../dotfiles/nvim;
+    source = ../../dotfiles/zed;
   };
   
   home.stateVersion = "25.05";
