@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main, upgrade-pi-prompts]
+    branches: [main]
   pull_request:
     branches: [main]
 
@@ -20,7 +20,7 @@ jobs:
     needs: check
     strategy:
       matrix:
-        host: [jane-pc, jane-laptop]
+        host: [jane-pc]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +34,7 @@ jobs:
     needs: check
     strategy:
       matrix:
-        host: [jane-pc, jane-laptop]
+        host: [jane-pc]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

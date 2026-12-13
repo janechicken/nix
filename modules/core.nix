@@ -115,6 +115,10 @@ in
   programs.nh = {
     enable = true;
     flake = "${config.users.users.jane.home}/nix";
+    clean = {
+      enable = true;
+      extraArgs = "--keep-since 7d --keep 5";
+    };
   };
 
   environment.systemPackages = (
@@ -143,10 +147,9 @@ in
       pkgs.winetricks
     ]
   );
-  boot.loader.grub.configurationLimit = 3;
+  boot.loader.grub.configurationLimit = 8;
 
   nixpkgs.config = {
-    allowBroken = true;
     allowUnfree = true;
   };
 }

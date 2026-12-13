@@ -11,14 +11,14 @@ If you have a working NixOS installation with this configuration already set up:
 nixos-rebuild switch --flake .#HOSTNAME
 
 # Update home-manager configuration
-home-manager switch --flake .#HOSTNAME
+home-manager switch --flake .#jane@HOSTNAME
 ```
 
 If you need to clone and set up from scratch on an existing NixOS system:
 
 ```bash
 # Clone repository
-sudo git clone https://github.com/username/nix-config /etc/nixos
+sudo git clone https://github.com/janechicken/nix /etc/nixos
 
 # Navigate to repository
 cd /etc/nixos
@@ -33,7 +33,7 @@ sudo nixos-rebuild switch --flake .#HOSTNAME
 sudo nix profile install nixpkgs#nh
 
 # Apply home-manager configuration (as regular user)
-home-manager switch --flake .#HOSTNAME
+home-manager switch --flake .#jane@HOSTNAME
 ```
 
 ## Complete Disaster Recovery (Nuked SSD)
@@ -126,7 +126,7 @@ sudo cryptsetup open /dev/nvme0n1p2 cryptroot
 
 ```bash
 # Clone to /mnt/etc/nixos (installation target)
-sudo git clone https://github.com/username/nix-config /mnt/etc/nixos
+sudo git clone https://github.com/janechicken/nix /mnt/etc/nixos
 
 # OR if you have a local copy on USB:
 sudo mount /dev/sdX1 /mnt/usb
@@ -227,7 +227,7 @@ sudo nixos-install --flake .#HOSTNAME
 
 7. **Apply home-manager configuration**:
    ```bash
-   home-manager switch --flake /etc/nixos#HOSTNAME
+   home-manager switch --flake /etc/nixos#jane@HOSTNAME
    ```
 
 8. **Update system** (optional, if you installed nh):
@@ -250,7 +250,7 @@ If you have a working NixOS installation and want to apply these configurations:
 sudo mv /etc/nixos /etc/nixos.backup
 
 # Clone repository
-sudo git clone https://github.com/username/nix-config /etc/nixos
+sudo git clone https://github.com/janechicken/nix /etc/nixos
 
 # Navigate and switch
 cd /etc/nixos
@@ -262,7 +262,7 @@ nh home switch
 
 ```bash
 # Clone to temporary location
-git clone https://github.com/username/nix-config ~/nix-config-new
+git clone https://github.com/janechicken/nix ~/nix-config-new
 
 # Compare and merge
 diff -r /etc/nixos ~/nix-config-new
