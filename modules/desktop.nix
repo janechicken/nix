@@ -18,7 +18,6 @@
   ];
 
   nixpkgs.config = {
-    allowBroken = true;
     allowUnfree = true;
   };
 
@@ -38,23 +37,14 @@
     pkgs.pavucontrol
     inputs.nix-alien.packages.${pkgs.stdenv.hostPlatform.system}.nix-alien
     pkgs.yt-dlp-light
-    pkgs.xbacklight
   ];
 
   # Screenshots live in modules/hyprland-home.nix (grim + slurp + satty, with
   # the satty config.toml and the Print/SUPER+SHIFT+S/SHIFT+Print binds).
   home.file = {
-    ".config/awesome" = {
-      recursive = true;
-      source = ../dotfiles/awesome;
-    };
     ".config/rofi" = {
       recursive = true;
       source = ../dotfiles/rofi;
-    };
-    ".config/picom" = {
-      recursive = true;
-      source = ../dotfiles/picom;
     };
   };
 

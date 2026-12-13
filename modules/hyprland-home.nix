@@ -2342,12 +2342,12 @@ let
     -- for an assist suggestion, CTRL+backslash shows/hides it.
     hl.bind(
       "CONTROL + Return",
-      hl.dsp.exec_cmd("/home/jane/Projects/cue-0.2.2-win/dist/linux-arm64-unpacked/cue-ctl assist"),
+      hl.dsp.exec_cmd("${config.home.homeDirectory}/.local/bin/cue-ctl assist"),
       { description = "cue: assist" }
     )
     hl.bind(
       "CONTROL + backslash",
-      hl.dsp.exec_cmd("/home/jane/Projects/cue-0.2.2-win/dist/linux-arm64-unpacked/cue-ctl toggle"),
+      hl.dsp.exec_cmd("${config.home.homeDirectory}/.local/bin/cue-ctl toggle"),
       { description = "cue: show/hide overlay" }
     )
 

@@ -76,16 +76,10 @@ in
         export "$2=$(cat "/run/secrets/$1")"
       fi
     }
-    _sops_env cheapcompute_api_key CHEAPCOMPUTE_API_KEY
     _sops_env nanogpt_api_key NANOGPT_API_KEY
     _sops_env openrouter_api_key OPENROUTER_API_KEY
-    _sops_env merge_api_key MERGE_GATEWAY_API_KEY
     _sops_env github_token GH_TOKEN
     _sops_env github_token GITHUB_TOKEN
-    # Zed's [OI]-compatible edit prediction endpoint is DeepSeek.
-    if [ -n "''${DEEPSEEK_API_KEY:-}" ]; then
-      export ZED_OPEN_AI_COMPATIBLE_EDIT_PREDICTION_API_KEY="$DEEPSEEK_API_KEY"
-    fi
     unset -f _sops_env
   '';
 }

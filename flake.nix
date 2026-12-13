@@ -13,20 +13,24 @@
     };
     nixcord = {
       url = "github:FlameFlag/nixcord";
-    };
-    disko = {
-      url = "github:nix-community/disko";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     nix-alien = {
       url = "github:thiagokokada/nix-alien";
+      inputs.nixpkgs.follows = "nixpkgs";
     };
     sops-nix = {
       url = "github:Mic92/sops-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    nixwrap.url = "github:rti/nixwrap";
-    renix.url = "github:ironfisto/renix?dir=main";
+    nixwrap = {
+      url = "github:rti/nixwrap";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    renix = {
+      url = "github:ironfisto/renix?dir=main";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     helium = {
       url = "github:amaanq/helium-flake";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -40,7 +44,6 @@
       home-manager,
       firefox-addons,
       nixcord,
-      disko,
       nix-alien,
       sops-nix,
       nixwrap,
@@ -83,6 +86,11 @@
       homeConfigurations = {
         "jane@jane-pc" = mkHome "x86_64-linux" "jane-pc";
         "jane@yogabook" = mkHome "aarch64-linux" "yogabook";
+      };
+
+      formatter = {
+        x86_64-linux = nixpkgs.legacyPackages.x86_64-linux.nixfmt;
+        aarch64-linux = nixpkgs.legacyPackages.aarch64-linux.nixfmt;
       };
     };
 }

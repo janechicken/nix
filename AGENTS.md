@@ -37,7 +37,7 @@ nix flake update nixpkgs         # update single input
 ## Architecture
 
 - **flake.nix**: 2 `nixosConfigurations` + 2 `homeConfigurations` via `mkNixos`/`mkHome` helpers, parameterized by system. Home-manager uses per-system `pkgsFor` (overlay pre-applied). NixOS configs apply the overlay via `nixpkgs.overlays`.
-- **overlays/**: `default.nix` composes `ida-pro.nix`, `joyshockmapper.nix`, `mahua-kernel.nix`, `rea.nix`. **Never override core shared libraries (`mesa`, `alsa-ucm-conf`, `llvm`, etc.) in `overlays/`** — use scoped package names (`alsa-ucm-conf-mahua`) or NixOS module options (`hardware.graphics.package`) to preserve `cache.nixos.org` hits.
+- **overlays/**: `default.nix` composes `cua-driver.nix`, `discord.nix`, `ida-pro.nix`, `joyshockmapper.nix`, `mahua-kernel.nix`, `rea.nix`, `t3code.nix`. **Never override core shared libraries (`mesa`, `alsa-ucm-conf`, `llvm`, etc.) in `overlays/`** — use scoped package names (`alsa-ucm-conf-mahua`) or NixOS module options (`hardware.graphics.package`) to preserve `cache.nixos.org` hits.
 - **pkgs/**: Custom derivations:
   - `pkgs/ida-pro/` + `pkgs/ida-pro-mcp/` — IDA Pro wrapper (`ida`/`idat` + `ida-pro-mcp`/`idalib-mcp`) around the out-of-band install at `~/.local/opt/ida`; IDA 9.5 ships native x86_64 **and** arm64, so no arch gate
   - `pkgs/joyshockmapper/` — JoyShockMapper custom curve fork

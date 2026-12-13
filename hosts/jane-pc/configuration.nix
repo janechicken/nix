@@ -47,8 +47,11 @@
     KERNEL=="hidraw*", KERNELS=="*2DC8:6012*", MODE="0660", GROUP="input"
   '';
 
-  system.autoUpgrade.enable = true;
-  system.autoUpgrade.allowReboot = true;
+  system.autoUpgrade = {
+    enable = true;
+    flake = "${config.users.users.jane.home}/nix";
+    allowReboot = false;
+  };
 
   # Use the systemd-boot EFI boot loader.
   boot = {
