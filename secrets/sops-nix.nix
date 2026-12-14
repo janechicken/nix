@@ -53,6 +53,9 @@ in
   sops.secrets."github_token" = {
     owner = config.users.users.jane.name;
   };
+  sops.secrets."gitlab_token" = {
+    owner = config.users.users.jane.name;
+  };
   # sops.secrets."gpg_key" = { # uncomment when needed
   #   owner = config.users.users.jane.name;
   # };
@@ -80,6 +83,7 @@ in
     _sops_env openrouter_api_key OPENROUTER_API_KEY
     _sops_env github_token GH_TOKEN
     _sops_env github_token GITHUB_TOKEN
+    _sops_env gitlab_token GITLAB_TOKEN
     unset -f _sops_env
   '';
 }
